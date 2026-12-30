@@ -257,7 +257,7 @@ function snapshotPersistence(installRoot) {
       '$root = $env:FOUNDRY_M_ROOT.ToLowerInvariant()',
       '$procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($root) } | Select-Object -ExpandProperty ProcessId)',
       '$runKey = Get-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" -ErrorAction SilentlyContinue',
-      '$runEntries = if ($runKey) { @($runKey.PSObject.Properties | Where-Object { $_.Name -notlike "PS*" } | ForEach-Object { "$($_.Name)=$($_.Value)" } | Sort-Object) } else { @() }',
+      '$runEntries = @(if ($runKey) { $runKey.PSObject.Properties | Where-Object { $_.Name -notlike "PS*" } | ForEach-Object { "$($_.Name)=$($_.Value)" } | Sort-Object })',
       '$rawTasks = @(schtasks.exe /Query /FO CSV /NH)',
       'if ($LASTEXITCODE -ne 0) { throw "schtasks query failed" }',
       '$tasks = @($rawTasks | ConvertFrom-Csv -Header Name,NextRun,Status | Select-Object -ExpandProperty Name | Sort-Object -Unique)',
