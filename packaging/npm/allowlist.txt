@@ -83,6 +83,7 @@ node_modules/foundry-wizard/static/app-session.js
 node_modules/foundry-wizard/static/app.css
 node_modules/foundry-wizard/static/app.html
 node_modules/foundry-wizard/static/app.js
+node_modules/foundry-wizard/static/base.css
 node_modules/foundry-wizard/static/icon.svg
 node_modules/foundry-wizard/static/index.html
 node_modules/foundry-wizard/static/wizard.css

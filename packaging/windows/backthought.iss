@@ -73,7 +73,7 @@ Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 ; [Code] creates the shortcuts and records them (CreateOwnedShortcut).
 
 [Run]
-Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; Description: "Launch BackThought Setup in your browser"; Flags: nowait postinstall skipifsilent shellexec
+Filename: "{app}\bin\backthought.cmd"; Parameters: "open"; WorkingDir: "{%USERPROFILE}"; Description: "Open BackThought in your browser"; Flags: nowait postinstall skipifsilent shellexec
 
 [Code]
 const
@@ -867,7 +867,7 @@ begin
   else
     try
       ForceDirectories(ExtractFileDir(FileName));
-      CreateShellLink(FileName, 'Open BackThought setup in your browser', ExpandConstant('{app}\bin\backthought.cmd'), 'wizard',
+      CreateShellLink(FileName, 'Open BackThought in your browser', ExpandConstant('{app}\bin\backthought.cmd'), 'open',
         ExpandConstant('{%USERPROFILE}'), ExpandConstant('{app}\bin\backthought.ico'), 0, SW_SHOWNORMAL);
       Created := True;
       Recorded := RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256', GetSHA256OfFile(FileName))
@@ -966,7 +966,7 @@ begin
     Problems := Problems + #13#10#13#10 + 'Created, but uninstall will not remove it. Delete it yourself when you no longer need it:' + ShortcutsLeftover;
   if (Problems <> '') and not WizardSilent then
     SuppressibleMsgBox('BackThought is installed, but there was a problem with a shortcut.' + Problems + #13#10#13#10
-      + 'To open BackThought without a shortcut, run:' + #13#10 + QuotedLauncher + ' wizard', mbInformation, MB_OK, IDOK);
+      + 'To open BackThought without a shortcut, run:' + #13#10 + QuotedLauncher + ' open', mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
