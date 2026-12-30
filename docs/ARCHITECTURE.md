@@ -870,7 +870,8 @@ from the process's own peak-usage counter. A ceiling may be raised only by a rec
 | Any command that runs the passphrase KDF | 256 MiB | scrypt needs about 128 MiB for under two seconds (applies to `init`, `vault reset-passphrase`, and any passphrase-unlocked command including `search`) |
 | `import` | 256 MiB | Independent of archive size |
 | `search` (recovery key / no passphrase KDF) | 192 MiB | Full text; vectors scanned in batches (passphrase-unlocked `search` falls under the 256 MiB passphrase-KDF row above; see A-39) |
-| `timeline`, `show` (recovery key / no passphrase KDF) | 192 MiB | The `search` ceiling (A-70). `show` parses at most the first 8 MiB of an item; measured 2026-12-30 on Windows with a mail over 14 MB: 142.9 MiB |
+| `timeline` (recovery key / no passphrase KDF) | 192 MiB | Reads the index as `search` does (A-70) |
+| `show` | 256 MiB | Parses an item as `import` does, at most its first 8 MiB (A-70). Measured 2026-12-30 on Windows with the recovery key: 139.5 MiB for a mail over 14 MB, 229.0 MiB for an 8 MB calendar of about 80,000 small events |
 | Wizard server | 192 MiB | Exits when the wizard closes; measured at or under 128 MiB so a 256 MiB child stays within the 384 MiB tree ceiling (`foundry check` falls under the 128 MiB keyless `vault verify` row, A-59). The wizard's own peak is read inside the process; its tree is the wizard plus one step child plus that child's helper. Measured 2026-12-18 on Windows: wizard own 54.7 MiB, `check` 49.1 MiB, its PowerShell helper (CIM classes only) 86.6 MiB, `check` tree 135.8 MiB of 256 MiB, wizard tree 190.5 MiB of 384 MiB |
 | Mode A receiver | 96 MiB | |
 

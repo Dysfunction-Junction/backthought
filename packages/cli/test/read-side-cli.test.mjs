@@ -225,14 +225,19 @@ test('titles come from the first line of the text; HTML and control characters a
   ]) assert.equal(itemTitle(stored, mime, head), expected, String(head).slice(0, 40));
 
   const address = `Name <${syntheticEmail('a')}>`;
-  for (const same of [address, 'a < b > c', 'List<String>', '1 <2', '&amp;']) assert.equal(withoutHtml(same), same);
+  for (const same of [address, 'a < b > c', 'List<String>', '1 <2', '&amp;', '<https://example.invalid/?a=b>',
+    `<mailto:${syntheticEmail('a')}>`, 'std::vector<std::string>', '<not a tag>']) assert.equal(withoutHtml(same), same);
   for (const [html, expected] of [
     ['x<br>y', 'x\ny'], [`<b>${address}</b>`, ` ${address}`], ['<<b>script>', '< script>'], ['<SCRIPT>a</SCRIPT >b', ' a b'],
     ['a<style>p{}</style>b', 'a b'], ['<!-- c -->d', ' d'], ['<p>&lt;b&gt;</p>', ' &lt;b&gt;'], ['cut <img src=x', 'cut < img src=x'],
   ]) assert.equal(withoutHtml(html).replace(/\n$/u, ''), expected, html);
+  for (const tag of ['<dialog open>', '<marquee>', '<applet>', '<path d="M0">', '<o:p>', '</o:p>', '<x onclick=alert(1)>', '<x/onclick=y>',
+    '<x a b onclick=y>', '</unknown>', '<!DOCTYPE html>', '<![endif]>', '<?xml version="1.0"?>']) {
+    assert.equal(withoutHtml(`l${tag}r`), 'l r', tag);
+  }
   assert.doesNotMatch(withoutHtml(`<img alt="a>b" title="<c" ${'x'.repeat(9000)}>`), /<\/?img/iu);
   const started = Date.now();
-  for (const piece of ['<b ', '<style>', '<!--', '<script', '</p', '<']) withoutHtml(piece.repeat(Math.floor(MAX_TEXT_BYTES / piece.length)));
+  for (const piece of ['<b ', '<style>', '<!--', '<script', '</p', '<', '<x a', '<x:', 'x ']) withoutHtml(piece.repeat(Math.floor(MAX_TEXT_BYTES / piece.length)));
   assert.ok(Date.now() - started < 20_000, 'linear time on hostile text');
   assert.equal(printable('a\u001b[31mb\u0007\u009bc\n\td\u202e'), 'a[31mbc\n\td');
 });

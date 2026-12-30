@@ -1,13 +1,16 @@
 /**
  * Remove HTML from derived text for display. Calendar descriptions, contact notes and some plain mail parts hold
- * markup, and the index keeps their text as it is. Only known element names count as tags, so `Name <address>` and
- * `a < b` stay. No tag start is left in the result. Every step is linear in the length of the text.
+ * markup, and the index keeps their text as it is. A tag is a known element name, a name with a prefix (`<o:p>`), any
+ * name with an attribute, or any closing tag, so `Name <address>`, `List<String>` and `a < b` stay. No such tag start is
+ * left in the result. The result is plain text, not HTML that is safe to insert: a page must show it as text
+ * (`textContent`). Every step is linear in the length of the text.
  */
-const NAMES = 'a|abbr|address|article|aside|audio|b|base|big|blockquote|body|br|button|canvas|caption|center|cite|code|col|colgroup|dd|del|details|dfn|dir|div|dl|dt|em|embed|fieldset|figcaption|figure|font|footer|form|frame|frameset|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|math|menu|meta|nav|noscript|object|ol|optgroup|option|p|param|picture|pre|q|s|samp|script|section|select|small|source|span|strike|strong|style|sub|summary|sup|svg|table|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|tt|u|ul|var|video|wbr';
-const TAG_START = new RegExp(`<(?=/?(?:${NAMES})(?:[\\s/>]|$)|!--|!doctype)`, 'iu');
+const NAMES = 'a|acronym|applet|abbr|address|article|aside|audio|b|base|big|blockquote|body|br|button|canvas|caption|center|cite|code|col|colgroup|dd|del|datalist|details|dfn|dialog|dir|div|dl|dt|em|embed|fieldset|figcaption|figure|font|footer|form|frame|frameset|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|kbd|label|legend|li|link|main|map|mark|marquee|math|menu|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|param|picture|pre|progress|q|s|samp|script|search|section|select|slot|small|source|span|strike|strong|style|sub|summary|sup|svg|table|tbody|td|template|textarea|tfoot|th|thead|title|tr|track|tt|u|ul|var|video|wbr';
+const NAME = '[a-z][a-z0-9_-]*';
+const TAG_START = new RegExp(`<(?=/?(?:${NAMES}|${NAME}:${NAME})(?:[\\s/>]|$)|/${NAME}\\s*>|${NAME}[\\s/][^<>=]{0,1024}=|!--|!doctype|!\\[|\\?[a-z])`, 'iu');
 const EVERY_TAG_START = new RegExp(TAG_START.source, 'giu');
 const LINE_TAG = /<(?:br|\/(?:p|div|li|tr|h[1-6]|ul|ol|table|blockquote))(?:\s[^<>]{0,2048})?\/?>/giu;
-const TAG = new RegExp(`</?(?:${NAMES})(?:[\\s/][^<>]{0,4096})?>|<!doctype[^<>]{0,4096}>`, 'giu');
+const TAG = new RegExp(`${TAG_START.source}[^<>]{0,4096}>`, 'giu');
 
 /** Replace every `open ... close` block with a space. An open block that is never closed stays as it is. */
 function withoutBlocks(text: string, open: string, close: string): string {

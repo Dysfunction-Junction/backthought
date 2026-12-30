@@ -7,6 +7,7 @@ dist/commands.js
 dist/derive.js
 dist/errors.js
 dist/files.js
+dist/html.js
 dist/lock.js
 dist/main.js
 dist/secrets.js
@@ -45,6 +46,7 @@ node_modules/foundry-index/dist/event.js
 node_modules/foundry-index/dist/graph.js
 node_modules/foundry-index/dist/index.js
 node_modules/foundry-index/dist/projection.js
+node_modules/foundry-index/dist/query.js
 node_modules/foundry-index/dist/schema.js
 node_modules/foundry-index/dist/search.js
 node_modules/foundry-index/dist/store.js
