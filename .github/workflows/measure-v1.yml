@@ -1,0 +1,132 @@
+name: Measure v1
+
+# Measures an already published release on a GitHub-hosted Windows runner (A-67, A-69).
+# workflow_dispatch: the full measurement; its JSON and Markdown are uploaded as artifacts and never committed.
+# pull_request: a short trial of the measuring script itself against v0.1.0.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Published release version, without the leading v (for example 0.1.1)'
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/measure-v1.yml'
+      - 'scripts/measure-v1.mjs'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || '0.1.0' }}
+      RUN_LINK: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Download the release and check its asset list, checksums and attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$RELEASE_VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
+            echo "Version is not strict SemVer" >&2
+            exit 1
+          fi
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/v$RELEASE_VERSION" --jq .sha)"
+          gh release download "v$RELEASE_VERSION" -R "$GITHUB_REPOSITORY" --dir assets
+
+          expected=(
+            "backthought-$RELEASE_VERSION-linux-x64.tar.gz"
+            "backthought-$RELEASE_VERSION-win32-x64.zip"
+            SHA256SUMS install.ps1 install.sh
+          )
+          # v0.1.0 was published before the setup wizard existed (D-27).
+          if [ "$RELEASE_VERSION" != '0.1.0' ]; then
+            expected+=("BackThought-$RELEASE_VERSION-win32-x64-setup.exe")
+          fi
+          diff <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort) <(ls -A assets | LC_ALL=C sort)
+
+          (cd assets && sha256sum -c SHA256SUMS)
+          test "$(wc -l < assets/SHA256SUMS)" -eq "$(( ${#expected[@]} - 1 ))"
+          for f in assets/*; do
+            gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --source-digest "$commit" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-bundle.yml"
+          done
+          echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
+          echo "EXPECTED_ASSETS=$(ls -A assets | LC_ALL=C sort | paste -sd, -)" >> "$GITHUB_ENV"
+      - name: Install pinned Gitleaks
+        run: |
+          set -euo pipefail
+          version='8.28.0'
+          asset="gitleaks_${version}_windows_x64.zip"
+          sha256='da6458e8864af553807de1c46a7a8eac0880bd6b99ba56288e87e86a45af884f'
+          mkdir -p tool-gitleaks
+          curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${asset}" -o "$asset"
+          echo "${sha256}  ${asset}" | sha256sum -c -
+          unzip -q "$asset" -d tool-gitleaks
+          cygpath -w "$PWD/tool-gitleaks" >> "$GITHUB_PATH"
+      - name: Install workspace and build
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build --workspace foundry-cli
+      - name: Self-test of the measuring script
+        run: node scripts/measure-v1.mjs --self-test
+      # Also gives PATH an unusual but valid value, so that a sloppy restore is noticed.
+      - name: Record the user PATH
+        run: |
+          cat > "$RUNNER_TEMP/user-path.mjs" <<'EOS'
+          import { pathToFileURL } from 'node:url';
+          const { readRawPath, writeRawUserPath } = await import(pathToFileURL(`${process.env.GITHUB_WORKSPACE}/packaging/windows/user-path.mjs`));
+          if (process.argv[2] === 'seed') {
+            const value = 'C:\\bt-measure-a;;%BT_MEASURE_SENTINEL%\\bin;';
+            writeRawUserPath({ kind: 'ExpandString', base64: Buffer.from(value, 'utf16le').toString('base64') });
+          }
+          console.log(JSON.stringify(readRawPath()));
+          EOS
+          node "$(cygpath -w "$RUNNER_TEMP/user-path.mjs")" seed | tee "$RUNNER_TEMP/path-before.json"
+      - name: Measure
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ "$GITHUB_EVENT_NAME" = 'workflow_dispatch' ]; then size=(--runs 3 --takeout-mib 1024); else size=(--runs 1 --takeout-mib 1); fi
+          node scripts/measure-v1.mjs --assets-dir assets --version "$RELEASE_VERSION" --commit "$RELEASE_COMMIT" \
+            --expected-assets "$EXPECTED_ASSETS" "${size[@]}" \
+            --hardware-label 'GitHub-hosted windows-2025 runner' --run-link "$RUN_LINK" \
+            --out-json out/v1-measures.json --out-md out/V1_MEASURES.md
+      - name: Prove that a measurement that does not pass exits with 1 and still cleans up
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          count() { ls -d "$(cygpath -u "$TEMP")"/foundry-measure-v1-* 2>/dev/null | wc -l; }
+          code=0
+          node scripts/measure-v1.mjs --assets-dir assets --version "$RELEASE_VERSION" \
+            --expected-assets SHA256SUMS --runs 1 --takeout-mib 1 > failed-run.json || code=$?
+          test "$code" -eq 1
+          grep -q '^{"ok":false' failed-run.json
+          test "$(count)" -eq 0
+      - name: Prove that the user PATH is unchanged
+        if: always()
+        run: |
+          set -euo pipefail
+          node "$(cygpath -w "$RUNNER_TEMP/user-path.mjs")" > "$RUNNER_TEMP/path-after.json"
+          cmp "$RUNNER_TEMP/path-before.json" "$RUNNER_TEMP/path-after.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: v1-measures-${{ env.RELEASE_VERSION }}
+          path: out/*
+          if-no-files-found: error
+          retention-days: 90
