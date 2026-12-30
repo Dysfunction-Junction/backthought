@@ -4,7 +4,7 @@
 // Usage:
 //   node packaging/windows/test-windows-wizard-upgrade.mjs --assets-dir <dir> --version <ver> --iscc <ISCC.exe>
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { inspectZip, packZip } from '../bundle/archive-codec.mjs';
 import { sha256File } from '../node/fetch-runtime.mjs';
 import {
-  pathText, powershellExe, readOwnedPathEntry, readRawPath, readUninstallEntry, requireCiRunner, runLauncher,
+  powershellExe, readOwnedPathEntry, readRawPath, readUninstallEntry, requireCiRunner, runLauncher,
   startMenuShortcut, textPath, uninstallWizard, verifyInstalledManifest, windowsPowerShellEnv, writeDisplayVersion,
   writeRawUserPath,
 } from './wizard-test-lib.mjs';
@@ -45,6 +45,18 @@ const scriptRoot = join(programs, 'BackThought');
 const scriptBin = join(scriptRoot, 'bin');
 const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'bt-wizard-upgrade-'));
 
+/** Adds the manifest to `files`, packs them as the 0.0.1 zip and runs the real build script on it. */
+function buildSetup(files) {
+  const manifest = [...files].map(([name, data]) => `${createHash('sha256').update(data).digest('hex')}  ${name}\n`).join('');
+  const zip = join(work, `backthought-${OLD_VERSION}-win32-x64.zip`);
+  writeFileSync(zip, packZip([...files, ['MANIFEST.sha256', Buffer.from(manifest)]]
+    .map(([name, data]) => ({ name: `backthought-${OLD_VERSION}-win32-x64/${name}`, data }))));
+  return spawnSync(process.execPath, [
+    join(dirname(fileURLToPath(import.meta.url)), 'build-installer.mjs'),
+    '--zip', zip, '--version', OLD_VERSION, '--out-dir', work, '--iscc', resolve(opts['--iscc']),
+  ], { encoding: 'utf8', windowsHide: true, timeout: 300_000 });
+}
+
 /** Builds the 0.0.1 setup exe from the real zip: one extra listed file, one file less. */
 function buildOldSetup() {
   const prefix = `backthought-${version}-win32-x64/`;
@@ -55,15 +67,13 @@ function buildOldSetup() {
   assert(files.delete(NEW_ONLY_FILE), `The bundle has no ${NEW_ONLY_FILE}`);
   files.delete('MANIFEST.sha256');
   files.set(OLD_ONLY_FILE, Buffer.from('// TEST ONLY: shipped by 0.0.1 only.\n'));
-  const manifest = [...files].map(([name, data]) => `${createHash('sha256').update(data).digest('hex')}  ${name}\n`).join('');
-  files.set('MANIFEST.sha256', Buffer.from(manifest));
 
-  const zip = join(work, `backthought-${OLD_VERSION}-win32-x64.zip`);
-  writeFileSync(zip, packZip([...files].map(([name, data]) => ({ name: `backthought-${OLD_VERSION}-win32-x64/${name}`, data }))));
-  execFileSync(process.execPath, [
-    join(dirname(fileURLToPath(import.meta.url)), 'build-installer.mjs'),
-    '--zip', zip, '--version', OLD_VERSION, '--out-dir', work, '--iscc', resolve(opts['--iscc']),
-  ], { stdio: 'inherit', windowsHide: true });
+  const withoutLauncher = buildSetup(new Map([...files].filter(([name]) => name !== 'backthought.cmd')));
+  assert.notEqual(withoutLauncher.status, 0, 'A bundle without backthought.cmd must not be packed');
+  assert.match(withoutLauncher.stderr, /no regular file backthought\.cmd/u);
+
+  const res = buildSetup(files);
+  assert.equal(res.status, 0, `The fixture could not be built: ${res.stderr}`);
   return join(work, `BackThought-${OLD_VERSION}-win32-x64-setup.exe`);
 }
 
@@ -96,13 +106,18 @@ function snapshot(root) {
   return out;
 }
 
+/** The whole raw value: text and registry type. */
 function assertUserPath(expected, message) {
-  assert.equal(pathText(readRawPath()), expected, message);
+  assert.deepEqual(readRawPath(), textPath(expected), message);
 }
 
 function assertLauncherWorks(root) {
   const res = runLauncher(join(root, 'bin', 'backthought.cmd'), ['--version'], process.env);
   assert.equal(res.status, 0, `Launcher in ${root} failed: ${res.stderr}`);
+}
+
+function fileHash(path) {
+  return existsSync(path) ? sha256File(path) : null;
 }
 
 function assertNotInstalled() {
@@ -111,12 +126,18 @@ function assertNotInstalled() {
   assert(!existsSync(startMenuShortcut), 'No Start Menu shortcut may exist');
 }
 
-/** A refused run changes nothing: files, registration and PATH. */
+/** A refused run changes nothing: files, registration, PATH and shortcuts. */
 function assertRefused(exe, args, root) {
-  const before = { files: snapshot(root), entry: readUninstallEntry(), owned: readOwnedPathEntry(), path: readRawPath() };
+  const state = () => ({
+    files: snapshot(root),
+    entry: readUninstallEntry(),
+    owned: readOwnedPathEntry(),
+    path: readRawPath(),
+    startMenu: fileHash(startMenuShortcut),
+  });
+  const before = state();
   runSetup(exe, REFUSED, args);
-  const after = { files: snapshot(root), entry: readUninstallEntry(), owned: readOwnedPathEntry(), path: readRawPath() };
-  assert.deepEqual(after, before, 'A refused setup must change nothing');
+  assert.deepEqual(state(), before, 'A refused setup must change nothing');
 }
 
 const cases = {

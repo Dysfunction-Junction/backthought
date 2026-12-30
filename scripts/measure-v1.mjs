@@ -96,6 +96,10 @@ function machineDescription(customLabel) {
 
 /** Puts the user PATH back and proves it: value and registry type must equal the snapshot. */
 function restoreWinUserPath(snapshot) {
+  const found = readRawPath();
+  const changed = found.kind !== snapshot.kind || found.base64 !== snapshot.base64;
+  // The CI trial looks for this line.
+  console.error(changed ? 'User PATH: changed during the measurement, restoring it.' : 'User PATH: not changed during the measurement.');
   writeRawUserPath(snapshot);
   assert.deepEqual(readRawPath(), snapshot, 'The user PATH was NOT restored to its value from before the measurement');
 }

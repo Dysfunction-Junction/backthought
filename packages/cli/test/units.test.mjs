@@ -28,25 +28,38 @@ import { MUSL_LINE, needsGlibc } from '../bin/backthought.mjs';
 
 const parse = (argv, env = {}) => parseCommandLine(argv, env);
 
-test('A-68: install roots cover both Windows installers and the running bundle', () => {
-  const base = resolve('install-roots-test');
+test('A-68: install roots cover both Windows installers and the running bundle', t => {
+  const base = scratch(t);
   const node = process.platform === 'win32' ? 'node.exe' : 'node';
   const roots = (...parts) => foundryInstallRoots({ LOCALAPPDATA: base, XDG_DATA_HOME: base }, join(base, ...parts));
   const known = process.platform === 'win32'
     ? [join(base, 'Programs', 'BackThought'), join(base, 'Programs', 'BackThoughtApp')]
     : [join(base, 'backthought-app')];
+  const addManifest = dir => writeFileSync(join(dir, 'MANIFEST.sha256'), '');
+  const addEntry = dir => {
+    mkdirSync(join(dir, 'app', 'bin'), { recursive: true });
+    writeFileSync(join(dir, 'app', 'bin', 'backthought.mjs'), '');
+  };
   // Not a bundle: only the known roots.
   assert.deepEqual(roots('bin', node), known);
-  // Flat layout (setup wizard): the bundle folder.
-  assert.deepEqual(roots('app', 'runtime', node), [...known, join(base, 'app')]);
+  // Some other `runtime` folder: both bundle files are needed before its parent is protected.
+  for (const [name, ...files] of [['neither'], ['manifest-only', addManifest], ['entry-only', addEntry]]) {
+    mkdirSync(join(base, name));
+    for (const add of files) add(join(base, name));
+    assert.deepEqual(roots(name, 'runtime', node), known, name);
+  }
+  // Flat layout (setup wizard): the bundle folder. Below a folder that is only named "versions", nothing above it.
+  for (const parts of [['app'], ...['BackThought', '1.2', '01.2.3', '1.2.3.old-ab12cd34'].map(name => ['versions', name])]) {
+    const dir = join(base, ...parts);
+    mkdirSync(dir, { recursive: true });
+    addManifest(dir);
+    addEntry(dir);
+    assert.deepEqual(roots(...parts, 'runtime', node), [...known, dir]);
+  }
   // Versioned layout (install scripts): the version folder and the install root.
   for (const version of ['0.1.0', '1.20.3-rc.1']) {
     assert.deepEqual(roots('app', 'versions', version, 'runtime', node),
       [...known, join(base, 'app', 'versions', version), join(base, 'app')]);
-  }
-  // A flat install below a folder that is only named "versions" does not protect the folder above it.
-  for (const name of ['BackThought', '1.2', '01.2.3', '1.2.3.old-ab12cd34']) {
-    assert.deepEqual(roots('versions', name, 'runtime', node), [...known, join(base, 'versions', name)]);
   }
 });
 

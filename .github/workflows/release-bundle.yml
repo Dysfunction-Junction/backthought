@@ -384,13 +384,32 @@ jobs:
           - **Windows, portable:** \`backthought-${RELEASE_VERSION}-win32-x64.zip\` and \`install.ps1\`
           - **Linux:** \`backthought-${RELEASE_VERSION}-linux-x64.tar.gz\` and \`install.sh\`
 
-          Before you run anything, check the checksums and the GitHub build provenance of your files:
+          Before you run anything, check the files of your install method. The first commands print checksums, which must equal the lines in \`SHA256SUMS\` below. The \`gh attestation verify\` commands prove that this repository built the files.
+
+          **Windows, setup wizard** (PowerShell):
+
+          \`\`\`powershell
+          Get-FileHash -Algorithm SHA256 .\BackThought-${RELEASE_VERSION}-win32-x64-setup.exe
+          gh attestation verify BackThought-${RELEASE_VERSION}-win32-x64-setup.exe -R ${GITHUB_REPOSITORY}
+          \`\`\`
+
+          **Windows, portable** (PowerShell):
+
+          \`\`\`powershell
+          Get-FileHash -Algorithm SHA256 .\backthought-${RELEASE_VERSION}-win32-x64.zip, .\install.ps1
+          gh attestation verify backthought-${RELEASE_VERSION}-win32-x64.zip -R ${GITHUB_REPOSITORY}
+          gh attestation verify install.ps1 -R ${GITHUB_REPOSITORY}
+          \`\`\`
+
+          **Linux:**
 
           \`\`\`sh
-          gh attestation verify BackThought-${RELEASE_VERSION}-win32-x64-setup.exe -R ${GITHUB_REPOSITORY}
-          gh attestation verify backthought-${RELEASE_VERSION}-win32-x64.zip -R ${GITHUB_REPOSITORY}
+          sha256sum backthought-${RELEASE_VERSION}-linux-x64.tar.gz install.sh
           gh attestation verify backthought-${RELEASE_VERSION}-linux-x64.tar.gz -R ${GITHUB_REPOSITORY}
+          gh attestation verify install.sh -R ${GITHUB_REPOSITORY}
           \`\`\`
+
+          \`SHA256SUMS\`:
 
           \`\`\`text
           $(cat assets/SHA256SUMS)

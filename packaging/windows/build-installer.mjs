@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -166,6 +166,9 @@ function main() {
 
     // Re-verify MANIFEST.sha256 + exact pinned OpenJS-signed node.exe before packing.
     verifyManifest(stageDir);
+    // The generated launcher calls this file, so a bundle without it would install a broken command.
+    assert(lstatSync(join(stageDir, 'backthought.cmd'), { throwIfNoEntry: false })?.isFile(),
+      'The bundle has no regular file backthought.cmd at its root');
     const nodeExePath = join(stageDir, ...winSpec.binaryPathInBundle.split('/'));
     assert(existsSync(nodeExePath), `Missing bundled node.exe at ${winSpec.binaryPathInBundle}`);
     const nodeSha = sha256File(nodeExePath);

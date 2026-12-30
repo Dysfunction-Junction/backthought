@@ -41,6 +41,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # The same check as in release-bundle.yml. grep alone would accept a value with more than one line.
+          case "$RELEASE_VERSION" in
+            ''|*[!0-9A-Za-z.-]*) echo "Invalid version" >&2; exit 1 ;;
+          esac
           if ! printf '%s' "$RELEASE_VERSION" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
             echo "Version is not strict SemVer" >&2
             exit 1
@@ -59,8 +63,13 @@ jobs:
           fi
           diff <(printf '%s\n' "${expected[@]}" | LC_ALL=C sort) <(ls -A assets | LC_ALL=C sort)
 
+          # Exactly one well-formed line for each asset except SHA256SUMS itself.
+          if grep -Evn '^[0-9a-f]{64}  [0-9A-Za-z._-]+$' assets/SHA256SUMS; then
+            echo "SHA256SUMS has a malformed line" >&2
+            exit 1
+          fi
+          diff <(printf '%s\n' "${expected[@]}" | grep -Fxv SHA256SUMS | LC_ALL=C sort) <(cut -c67- assets/SHA256SUMS | LC_ALL=C sort)
           (cd assets && sha256sum -c SHA256SUMS)
-          test "$(wc -l < assets/SHA256SUMS)" -eq "$(( ${#expected[@]} - 1 ))"
           for f in assets/*; do
             gh attestation verify "$f" -R "$GITHUB_REPOSITORY" --source-digest "$commit" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-bundle.yml"
@@ -107,23 +116,33 @@ jobs:
             --expected-assets "$EXPECTED_ASSETS" "${size[@]}" \
             --hardware-label 'GitHub-hosted windows-2025 runner' --run-link "$RUN_LINK" \
             --out-json out/v1-measures.json --out-md out/V1_MEASURES.md
+      # After each trial, because the next trial would start from (and restore) a PATH that the first one left wrong.
+      - name: Prove that the measurement left the user PATH unchanged
+        if: ${{ !cancelled() && steps.path.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          node "$(cygpath -w "$RUNNER_TEMP/user-path.mjs")" > "$RUNNER_TEMP/path-after-1.json"
+          cmp "$RUNNER_TEMP/path-before.json" "$RUNNER_TEMP/path-after-1.json"
       - name: Prove that a measurement that does not pass exits with 1 and still cleans up
         if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           count() { ls -d "$(cygpath -u "$TEMP")"/foundry-measure-v1-* 2>/dev/null | wc -l; }
           code=0
+          # The wrong asset list fails the last check, long after install.ps1 has added its PATH entry.
           node scripts/measure-v1.mjs --assets-dir assets --version "$RELEASE_VERSION" \
-            --expected-assets SHA256SUMS --runs 1 --takeout-mib 1 > failed-run.json || code=$?
+            --expected-assets SHA256SUMS --runs 1 --takeout-mib 1 > failed-run.json 2> failed-run.log || code=$?
+          cat failed-run.log
           test "$code" -eq 1
           grep -q '^{"ok":false' failed-run.json
+          grep -q '^User PATH: changed during the measurement, restoring it\.' failed-run.log
           test "$(count)" -eq 0
-      - name: Prove that the user PATH is unchanged
-        if: ${{ !cancelled() && steps.path.outcome == 'success' }}
+      - name: Prove that the failing measurement left the user PATH unchanged
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.path.outcome == 'success' }}
         run: |
           set -euo pipefail
-          node "$(cygpath -w "$RUNNER_TEMP/user-path.mjs")" > "$RUNNER_TEMP/path-after.json"
-          cmp "$RUNNER_TEMP/path-before.json" "$RUNNER_TEMP/path-after.json"
+          node "$(cygpath -w "$RUNNER_TEMP/user-path.mjs")" > "$RUNNER_TEMP/path-after-2.json"
+          cmp "$RUNNER_TEMP/path-before.json" "$RUNNER_TEMP/path-after-2.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.path.outcome == 'success' }}
         with:

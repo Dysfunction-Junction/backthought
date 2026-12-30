@@ -358,11 +358,13 @@ export function foundryInstallRoots(
   const runtimeDir = dirname(resolve(execPath));
   if (basename(runtimeDir).toLowerCase() === 'runtime') {
     const bundleDir = dirname(runtimeDir);
-    roots.push(bundleDir);
     const versionsDir = dirname(bundleDir);
     // Only a real version folder: `D:\versions\BackThought` must not protect all of `D:\`.
     if (basename(versionsDir).toLowerCase() === 'versions' && SEMVER.test(basename(bundleDir))) {
-      roots.push(dirname(versionsDir));
+      roots.push(bundleDir, dirname(versionsDir));
+    } else if (existsSync(join(bundleDir, 'MANIFEST.sha256')) && existsSync(join(bundleDir, 'app', 'bin', 'backthought.mjs'))) {
+      // Only a real bundle: `D:\runtime\node.exe` must not protect all of `D:\`.
+      roots.push(bundleDir);
     }
   }
   return roots;
