@@ -98,6 +98,7 @@ var
   // Lower-case relative paths, sorted. OldManifest is read before copying because copying replaces the file.
   OldManifest, NewManifest: TStringList;
   ScriptNoticeShown: Boolean;
+  PathCleanupFailed: Boolean;
 
 // ---------- Paths ----------
 
@@ -744,9 +745,10 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep <> usPostUninstall then
-    Exit;
-  if not RemoveOwnedPathEntry then
+  // Before the files go: the uninstaller can look finished to its caller before usPostUninstall runs.
+  if CurUninstallStep = usUninstall then
+    PathCleanupFailed := not RemoveOwnedPathEntry
+  else if (CurUninstallStep = usPostUninstall) and PathCleanupFailed then
   begin
     Log('The BackThought entry could not be removed from the user PATH.');
     if not UninstallSilent then

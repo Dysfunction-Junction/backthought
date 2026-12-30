@@ -82,7 +82,7 @@ export function runLauncher(launcher, args, env, stdinText) {
   });
 }
 
-/** Runs unins000.exe and waits until its temp copy has removed the uninstaller itself, its last step. */
+/** Runs unins000.exe and waits for its temp copy, which can still be working when unins000.exe has returned. */
 export async function uninstallWizard(installDir) {
   const uninstaller = join(installDir, 'unins000.exe');
   const res = spawnSync(uninstaller, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], {
@@ -90,7 +90,9 @@ export async function uninstallWizard(installDir) {
   });
   assert.equal(res.status, 0, `unins000.exe failed (${res.status}): ${res.stderr}`);
   const deadline = Date.now() + 30_000;
-  while (existsSync(uninstaller) && Date.now() < deadline) await new Promise(r => setTimeout(r, 250));
+  const finished = () => !existsSync(uninstaller) && readUninstallEntry() === null && readOwnedPathEntry() === null;
+  while (!finished() && Date.now() < deadline) await new Promise(r => setTimeout(r, 250));
   assert(!existsSync(uninstaller), 'Uninstall must remove unins000.exe');
   assert.equal(readUninstallEntry(), null, 'Uninstall must remove the Apps & Features registry key');
+  assert.equal(readOwnedPathEntry(), null, 'Uninstall must remove the PATH ownership record');
 }
