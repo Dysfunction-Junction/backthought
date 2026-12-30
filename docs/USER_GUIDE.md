@@ -137,7 +137,37 @@ backthought search "quarterly invoice"
 backthought search "dentist" --profile me --from 2025-01-01 --until 2026-01-01
 ```
 
-Every result shows its event number, source, and import date.
+Type plain words. A result holds all of them, and the last word also finds longer words that
+start with it (`kay` finds "kayak"). Punctuation does not matter. For a raw SQLite FTS5
+expression, add `--fts`: `backthought search "invoice NOT draft" --fts`.
+
+Every result shows its own date, source, and event number. An item without a date shows
+`imported` and the import date. `--from` and `--until` filter by the item's own date and leave
+out items without one. To filter by import date, use `--imported-from` and `--imported-until`.
+
+List everything by date, newest first, and read one item (use the number after `event`):
+
+```sh
+backthought timeline --from 2025-01-01
+backthought timeline --undated
+backthought show 42
+```
+
+The timeline shows 50 items at a time and then prints the `--before` value for the next page.
+`--undated` also lists items without a date, at the end. `show` prints the readable text without
+HTML; for a very large item it prints the first part and says so.
+
+**For scripts:** add `--json`. In v0.1 the JSON field `date` was the import date; it is now the
+item's own date or `null`, and `importedAt` is the import date. To keep a value out of the process
+list, send it on stdin after the credential:
+
+| Command | stdin line 1 | stdin line 2 |
+|---|---|---|
+| `search --query-stdin` | passphrase or recovery key | search words |
+| `show --id-stdin` | passphrase or recovery key | item id (JSON field `itemId`) |
+| `timeline --before-stdin` | passphrase or recovery key | page position (JSON field `next`) |
+
+Each needs `--passphrase-stdin` or `--recovery-key-stdin`, and exactly these two lines.
 
 ## 4. Second copy (offline backup)
 

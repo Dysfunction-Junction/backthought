@@ -103,8 +103,10 @@ small module with a synthetic fixture and a declared output shape.
 
 ## 7. Search and answers
 
-- **Search (Tier 0):** full-text with filters for date range, source, profile and tier.
-  Results show the stored record, its source file and its import date.
+- **Search (Tier 0):** full-text with filters for item date, import date, source, profile and tier.
+  Results show the item's title, its own date, its source and its import date.
+- **Timeline and reading (Tier 0):** list items newest first by their own date, and read the text of
+  one item. The app screen (D-28) uses these commands.
 - **Semantic search (Tier 1+):** optional embeddings, computed on demand by a process that
   exits when idle.
 - **Ask (Tier 1+, later phase):** a local model answers from retrieved records and must
