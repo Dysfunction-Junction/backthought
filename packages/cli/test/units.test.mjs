@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, parse as parsePath, resolve } from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT_TIMEOUTS, parseCommandLine } from '../dist/args.js';
 import { foundryInstallRoots, resolveHome, runCli } from '../dist/cli.js';
@@ -35,32 +35,30 @@ test('A-68: install roots cover both Windows installers and the running bundle',
   const known = process.platform === 'win32'
     ? [join(base, 'Programs', 'BackThought'), join(base, 'Programs', 'BackThoughtApp')]
     : [join(base, 'backthought-app')];
-  const addManifest = dir => writeFileSync(join(dir, 'MANIFEST.sha256'), '');
-  const addEntry = dir => {
+  const addProgram = dir => {
     mkdirSync(join(dir, 'app', 'bin'), { recursive: true });
     writeFileSync(join(dir, 'app', 'bin', 'backthought.mjs'), '');
   };
-  // Not a bundle: only the known roots.
-  assert.deepEqual(roots('bin', node), known);
-  // Some other `runtime` folder: both bundle files are needed before its parent is protected.
-  for (const [name, ...files] of [['neither'], ['manifest-only', addManifest], ['entry-only', addEntry]]) {
-    mkdirSync(join(base, name));
-    for (const add of files) add(join(base, name));
-    assert.deepEqual(roots(name, 'runtime', node), known, name);
+  // Not a bundle: only the known roots. A `runtime` folder needs the program next to it, also below `versions`.
+  for (const parts of [['bin'], ['other', 'runtime'], ['other', 'versions', '1.2.3', 'runtime']]) {
+    assert.deepEqual(roots(...parts, node), known, parts.join('/'));
   }
-  // Flat layout (setup wizard): the bundle folder. Below a folder that is only named "versions", nothing above it.
+  // Flat layout (setup wizard): the bundle folder, also without a manifest. Below a folder that is only named "versions", nothing above it.
   for (const parts of [['app'], ...['BackThought', '1.2', '01.2.3', '1.2.3.old-ab12cd34'].map(name => ['versions', name])]) {
-    const dir = join(base, ...parts);
-    mkdirSync(dir, { recursive: true });
-    addManifest(dir);
-    addEntry(dir);
-    assert.deepEqual(roots(...parts, 'runtime', node), [...known, dir]);
+    addProgram(join(base, ...parts));
+    assert.deepEqual(roots(...parts, 'runtime', node), [...known, join(base, ...parts)]);
   }
   // Versioned layout (install scripts): the version folder and the install root.
   for (const version of ['0.1.0', '1.20.3-rc.1']) {
-    assert.deepEqual(roots('app', 'versions', version, 'runtime', node),
-      [...known, join(base, 'app', 'versions', version), join(base, 'app')]);
+    const dir = join(base, 'app', 'versions', version);
+    addProgram(dir);
+    assert.deepEqual(roots('app', 'versions', version, 'runtime', node), [...known, dir, join(base, 'app')]);
   }
+  // Never a whole drive.
+  const drive = parsePath(base).root;
+  const onDrive = (...parts) => foundryInstallRoots({ LOCALAPPDATA: base, XDG_DATA_HOME: base }, join(drive, ...parts), () => true);
+  assert.deepEqual(onDrive('runtime', node), known);
+  assert.deepEqual(onDrive('versions', '1.2.3', 'runtime', node), [...known, join(drive, 'versions', '1.2.3')]);
 });
 
 test('ruling 5b: needsGlibc refuses Linux without glibc only', () => {

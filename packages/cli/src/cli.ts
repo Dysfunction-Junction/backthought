@@ -340,6 +340,7 @@ const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*
 export function foundryInstallRoots(
   env: Record<string, string | undefined> = process.env,
   execPath: string = process.execPath,
+  exists: (path: string) => boolean = existsSync,
 ): string[] {
   const roots: string[] = [];
   if (process.platform === 'win32') {
@@ -359,12 +360,15 @@ export function foundryInstallRoots(
   if (basename(runtimeDir).toLowerCase() === 'runtime') {
     const bundleDir = dirname(runtimeDir);
     const versionsDir = dirname(bundleDir);
-    // Only a real version folder: `D:\versions\BackThought` must not protect all of `D:\`.
-    if (basename(versionsDir).toLowerCase() === 'versions' && SEMVER.test(basename(bundleDir))) {
-      roots.push(bundleDir, dirname(versionsDir));
-    } else if (existsSync(join(bundleDir, 'MANIFEST.sha256')) && existsSync(join(bundleDir, 'app', 'bin', 'backthought.mjs'))) {
-      // Only a real bundle: `D:\runtime\node.exe` must not protect all of `D:\`.
-      roots.push(bundleDir);
+    // The program itself proves a BackThought bundle, also when the bundle is damaged.
+    if (exists(join(bundleDir, 'app', 'bin', 'backthought.mjs'))) {
+      const candidates = [bundleDir];
+      // Only a real version folder: `versions\BackThought` does not protect the folder above `versions`.
+      if (basename(versionsDir).toLowerCase() === 'versions' && SEMVER.test(basename(bundleDir))) {
+        candidates.push(dirname(versionsDir));
+      }
+      // Never a whole drive: then no vault could be made on it.
+      roots.push(...candidates.filter(dir => dirname(dir) !== dir));
     }
   }
   return roots;

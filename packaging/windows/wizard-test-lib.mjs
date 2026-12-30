@@ -36,10 +36,15 @@ export function readShortcut(lnkPath) {
 export function readIconImages(icoPath) {
   const bytes = readFileSync(icoPath);
   const images = [];
-  for (let i = 0; i < bytes.readUInt16LE(4); i++) {
+  const count = bytes.readUInt16LE(4);
+  assert(count > 0, `No image in ${icoPath}`);
+  for (let i = 0; i < count; i++) {
     const at = 6 + i * 16;
     const start = bytes.readUInt32LE(at + 12);
-    images.push({ size: bytes[at] || 256, data: bytes.subarray(start, start + bytes.readUInt32LE(at + 8)) });
+    const length = bytes.readUInt32LE(at + 8);
+    // subarray() would silently shorten a wrong range, down to nothing.
+    assert(length > 0 && start >= 6 + count * 16 && start + length <= bytes.length, `Image ${i} is outside ${icoPath}`);
+    images.push({ size: bytes[at] || 256, data: bytes.subarray(start, start + length) });
   }
   return images;
 }
@@ -85,8 +90,16 @@ export function writeDisplayVersion(version) {
 /** Everything the setup wizard recorded as its own (PATH entry and shortcuts), or null when its registry key does not exist. */
 export function readSetupRecords() {
   return readUserRegistryStrings(SETUP_KEY, [
-    'OwnedPathEntry', 'StartMenuShortcut', 'StartMenuShortcutSHA256', 'DesktopShortcut', 'DesktopShortcutSHA256',
+    'OwnedPathEntry', 'PathCreated', 'StartMenuShortcut', 'StartMenuShortcutSHA256', 'DesktopShortcut', 'DesktopShortcutSHA256',
   ]);
+}
+
+/** Changes one record. The kind "DWord" makes a record that is not text. */
+export function writeSetupRecord(name, value, kind = 'String') {
+  runPs([
+    `$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('${SETUP_KEY}', $true)`,
+    'try { $k.SetValue($env:BT_TEST_NAME, $env:BT_TEST_VALUE, [Microsoft.Win32.RegistryValueKind]$env:BT_TEST_KIND) } finally { $k.Dispose() }',
+  ], { BT_TEST_NAME: name, BT_TEST_VALUE: value, BT_TEST_KIND: kind });
 }
 
 /** The PATH entry that the setup wizard recorded as its own, or null. */
@@ -130,7 +143,7 @@ export async function uninstallWizard(installDir, expectedPathEntry = null) {
   assert.equal(res.status, 0, `unins000.exe failed (${res.status}): ${res.stderr}`);
   const deadline = Date.now() + 30_000;
   const expectedRecords = expectedPathEntry === null ? null : {
-    OwnedPathEntry: expectedPathEntry, StartMenuShortcut: '', StartMenuShortcutSHA256: '', DesktopShortcut: '', DesktopShortcutSHA256: '',
+    OwnedPathEntry: expectedPathEntry, PathCreated: '', StartMenuShortcut: '', StartMenuShortcutSHA256: '', DesktopShortcut: '', DesktopShortcutSHA256: '',
   };
   const finished = () => !existsSync(uninstaller) && readUninstallEntry() === null && isDeepStrictEqual(readSetupRecords(), expectedRecords);
   while (!finished() && Date.now() < deadline) await new Promise(r => setTimeout(r, 250));

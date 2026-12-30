@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync,
   unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ import { sha256File } from '../node/fetch-runtime.mjs';
 import {
   desktopFolder, powershellExe, readOwnedPathEntry, readRawPath, readSetupRecords, readUninstallEntry, requireCiRunner, runLauncher, runPs,
   startMenuShortcut, textPath, uninstallWizard, verifyInstalledManifest, windowsPowerShellEnv, writeDisplayVersion,
-  writeRawUserPath,
+  writeRawUserPath, writeSetupRecord,
 } from './wizard-test-lib.mjs';
 
 const OLD_VERSION = '0.0.1';
@@ -132,7 +132,7 @@ function assertNotInstalled() {
 /** Opens `file` without sharing, as a program that uses it. Returns the function that lets go of it. */
 async function lockFile(file) {
   const child = spawn(powershellExe, ['-NoProfile', '-NonInteractive', '-Command',
-    '$f = [IO.File]::Open($env:BT_TEST_LOCK, "Open", "Read", "None"); [Console]::Out.WriteLine("locked"); [void][Console]::In.ReadLine(); $f.Dispose()',
+    '$ErrorActionPreference = "Stop"; $f = [IO.File]::Open($env:BT_TEST_LOCK, "Open", "Read", "None"); [Console]::Out.WriteLine("locked"); [void][Console]::In.ReadLine(); $f.Dispose()',
   ], { env: windowsPowerShellEnv({ BT_TEST_LOCK: file }), stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
   const exited = new Promise(done => { child.once('exit', done); });
   const first = await Promise.race([new Promise(done => { child.stdout.once('data', chunk => done(String(chunk))); }), exited]);
@@ -162,7 +162,12 @@ function runSetupWithUnreadablePath(exe) {
     '  $info = New-Object System.Diagnostics.ProcessStartInfo($env:BT_TEST_SETUP, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART")',
     '  $info.UseShellExecute = $false',
     '  $p = [System.Diagnostics.Process]::Start($info)',
-    '  if (-not $p.WaitForExit(180000)) { throw "Setup did not finish" }',
+    '  if (-not $p.WaitForExit(180000)) {',
+    '    # Setup works in a child process. All of it must be gone before the rule is removed.',
+    '    & "$env:SystemRoot\\System32\\taskkill.exe" /PID $p.Id /T /F | Out-Null',
+    '    $p.WaitForExit()',
+    '    throw "Setup did not finish"',
+    '  }',
     '  [Console]::Out.Write($p.ExitCode)',
     '} finally {',
     '  $acl = $k.GetAccessControl($access); [void]$acl.RemoveAccessRule($rule); $k.SetAccessControl($acl)',
@@ -356,6 +361,38 @@ const cases = {
     assertUserPath(BASE_PATH, 'The entry must be gone after the second uninstall');
   },
 
+  '7d: a PATH record that cannot be read as text': async () => {
+    writeRawUserPath(textPath(BASE_PATH));
+    runSetup(newSetup, 0);
+    const installed = readRawPath();
+    writeSetupRecord('OwnedPathEntry', '1', 'DWord');
+    await uninstallWizard(appRoot, '1');
+    assert.deepEqual(readRawPath(), installed, 'Without a readable record, PATH must not be changed');
+    writeSetupRecord('OwnedPathEntry', appBin);
+    runSetup(newSetup, 0);
+    await uninstallWizard(appRoot);
+    assertUserPath(BASE_PATH);
+  },
+
+  '7e: the type of PATH stays, and a PATH that did not exist is removed again': async () => {
+    // In a REG_SZ value, %TOOLS% is a literal folder name.
+    const literal = 'C:\\bt-test-a;%TOOLS%\\bin';
+    writeRawUserPath(textPath(literal, 'String'));
+    runSetup(newSetup, 0);
+    assert.deepEqual(readRawPath(), textPath(`${literal};${appBin}`, 'String'));
+    await uninstallWizard(appRoot);
+    assert.deepEqual(readRawPath(), textPath(literal, 'String'));
+
+    const missing = { kind: 'None', base64: '' };
+    writeRawUserPath(missing);
+    for (let run = 0; run < 2; run++) {
+      runSetup(newSetup, 0);
+      assertUserPath(appBin);
+    }
+    await uninstallWizard(appRoot);
+    assert.deepEqual(readRawPath(), missing);
+  },
+
   '8: PATH with empty segments and separators at the ends': async () => {
     for (const before of ['C:\\bt-test-a;;%BT_TEST_SENTINEL%\\bin;', ';C:\\bt-test-a', '']) {
       writeRawUserPath(textPath(before));
@@ -394,6 +431,22 @@ const cases = {
     assertOwn([desktopShortcut]);
     assert(!existsSync(startMenuShortcut), 'Our own Start Menu shortcut must be gone');
     unlinkSync(desktopShortcut);
+
+    // The recorded desktop folder is another one, as after a move into OneDrive. If the recorded file is still there,
+    // the file on the current desktop is the user's copy. If not, the shortcut moved with the folder.
+    const otherDesktop = join(work, 'other-desktop');
+    mkdirSync(otherDesktop);
+    const recorded = join(otherDesktop, 'BackThought.lnk');
+    for (const moved of [false, true]) {
+      runSetup(newSetup, 0);
+      const content = fileHash(desktopShortcut);
+      if (!moved) copyFileSync(desktopShortcut, recorded);
+      writeSetupRecord('DesktopShortcut', recorded);
+      await uninstallWizard(appRoot);
+      assert(!existsSync(recorded), 'The recorded shortcut must be gone');
+      assert.equal(fileHash(desktopShortcut), moved ? null : content, `Wrong result on the current desktop (moved: ${moved})`);
+      if (!moved) unlinkSync(desktopShortcut);
+    }
 
     // Clearing the task on a later run removes our desktop shortcut only.
     runSetup(newSetup, 0);

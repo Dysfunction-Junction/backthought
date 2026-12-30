@@ -81,6 +81,8 @@ const
   SetupKeyParent = 'Software\BackThought';
   SetupKey = 'Software\BackThought\Setup';
   OwnedPathValue = 'OwnedPathEntry';
+  // Exists if there was no user PATH before this setup added its entry.
+  PathCreatedValue = 'PathCreated';
   // Each shortcut has two values: this name (full path) and this name + 'SHA256' (its content).
   StartMenuValue = 'StartMenuShortcut';
   DesktopValue = 'DesktopShortcut';
@@ -99,9 +101,12 @@ const
   RrfAnyNoExpand = $1000FFFF;
   VaultNote = 'Your vault is not affected.';
 
-  PathMissing = 0;
-  PathReadable = 1;
-  PathUnreadable = 2;
+  ValueMissing = 0;
+  ValueReadable = 1;
+  ValueUnreadable = 2;
+
+  RegSz = 1;
+  RegExpandSz = 2;
 
   UpdateFailed = -1;
   UpdateNotNeeded = 0;
@@ -112,13 +117,15 @@ var
   OldManifest, NewManifest: TStringList;
   ScriptNoticeShown: Boolean;
   PathCleanupFailed: Boolean;
+  // For the messages: a PATH entry without a record, and lists of shortcut files.
+  PathLeftover, ShortcutsSkipped, ShortcutsLeftover, ShortcutsNotRemoved: String;
 
 // The preprocessor adds the at sign, because the identifier scan takes name + at sign + DLL for an email address.
 #define At "@"
 function GetFileAttributes(lpFileName: String): Cardinal;
   external 'GetFileAttributesW{#At}kernel32.dll stdcall';
-// Only the return code is used, so the three output pointers are always 0.
-function RegGetValue(Key: Cardinal; SubKey, ValueName: String; Flags, TypeOut, DataOut, SizeOut: Cardinal): Integer;
+// Only the return code and the type are used, so the two data pointers are always 0.
+function RegGetValue(Key: Cardinal; SubKey, ValueName: String; Flags: Cardinal; var Kind: Cardinal; DataOut, SizeOut: Cardinal): Integer;
   external 'RegGetValueW{#At}advapi32.dll stdcall';
 
 // ---------- Paths ----------
@@ -178,22 +185,31 @@ begin
   end;
 end;
 
+// True only if Windows says that nothing has this name. False if that is not certain.
+function IsAbsent(const Path: String): Boolean;
+var
+  ErrorCode: Integer;
+begin
+  Result := False;
+  if GetFileAttributes(Path) = InvalidAttributes then
+  begin
+    ErrorCode := DLLGetLastError;
+    Result := (ErrorCode = ErrorFileNotFound) or (ErrorCode = ErrorPathNotFound);
+    if not Result then
+      Log('Could not inspect (error ' + IntToStr(ErrorCode) + '): ' + Path);
+  end;
+end;
+
 // True for a link or junction, and for anything that exists but cannot be inspected.
 function IsUnsafePath(const Path: String): Boolean;
 var
   Attributes: Cardinal;
-  ErrorCode: Integer;
 begin
   Attributes := GetFileAttributes(Path);
   if Attributes <> InvalidAttributes then
     Result := (Attributes and AttrReparsePoint) <> 0
   else
-  begin
-    ErrorCode := DLLGetLastError;
-    Result := (ErrorCode <> ErrorFileNotFound) and (ErrorCode <> ErrorPathNotFound);
-    if Result then
-      Log('Could not inspect (error ' + IntToStr(ErrorCode) + '): ' + Path);
-  end;
+    Result := not IsAbsent(Path);
 end;
 
 // The file, or the folder between it and AppDir, that is unsafe. Empty if there is none.
@@ -573,7 +589,7 @@ begin
       Dir := ExtractFileDir(Dir);
   end;
   if (Failed > 0) and not WizardSilent then
-    SuppressibleMsgBox(IntToStr(Failed) + ' file(s) of the previous BackThought version could not be deleted, because another program is using them.' + #13#10#13#10
+    SuppressibleMsgBox(IntToStr(Failed) + ' file(s) of the previous BackThought version could not be deleted.' + #13#10#13#10
       + 'BackThought is installed. For a clean copy, close BackThought, uninstall it in Windows Settings -> Apps, and run this setup again. '
       + VaultNote, mbInformation, MB_OK, IDOK);
 end;
@@ -585,20 +601,22 @@ begin
   Result := AnsiLowercase(RemoveBackslashUnlessRoot(Trim(S)));
 end;
 
-// Only "value not found" means missing. Any other error means unreadable, and PATH is then never written.
-function ReadUserPath(var Value: String): Integer;
+// Only "value not found" means missing. Any other error, and any type that is not text, means unreadable.
+function ReadRegText(const SubKey, ValueName: String; var Value: String; var Kind: Cardinal): Integer;
 var
   ErrorCode: Integer;
 begin
-  Result := PathUnreadable;
+  Result := ValueUnreadable;
   Value := '';
-  ErrorCode := RegGetValue(HkcuHandle, EnvironmentKey, 'Path', RrfAnyNoExpand, 0, 0, 0);
+  Kind := 0;
+  ErrorCode := RegGetValue(HkcuHandle, SubKey, ValueName, RrfAnyNoExpand, Kind, 0, 0);
   if ErrorCode = ErrorFileNotFound then
-    Result := PathMissing
-  else if ErrorCode <> ErrorSuccess then
-    Log('The user PATH could not be read (error ' + IntToStr(ErrorCode) + ').')
-  else if RegQueryStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Value) then
-    Result := PathReadable;
+    Result := ValueMissing
+  else if (ErrorCode = ErrorSuccess) and ((Kind = RegSz) or (Kind = RegExpandSz))
+    and RegQueryStringValue(HKEY_CURRENT_USER, SubKey, ValueName, Value) then
+    Result := ValueReadable
+  else
+    Log('Registry value could not be read (error ' + IntToStr(ErrorCode) + ', type ' + IntToStr(Kind) + '): ' + SubKey + ', ' + ValueName);
 end;
 
 function HasPathSegment(const RawPath, Entry: String): Boolean;
@@ -632,16 +650,20 @@ begin
     Delete(Value, 1, Length(Entry) + 1);
 end;
 
-function UpdateUserPath(const Entry: String; const Remove: Boolean): Integer;
+// Adds or removes one entry and keeps the registry type. An unreadable PATH is never written.
+// CreatedPath: set when adding creates the value; pass it when removing, and an empty value is deleted again.
+function UpdateUserPath(const Entry: String; const Remove: Boolean; var CreatedPath: Boolean): Integer;
 var
   RawPath, NextPath, Again: String;
   State, Attempt: Integer;
+  Kind, KindAgain: Cardinal;
+  Written: Boolean;
 begin
   Result := UpdateFailed;
   for Attempt := 1 to 3 do
   begin
-    State := ReadUserPath(RawPath);
-    if State = PathUnreadable then
+    State := ReadRegText(EnvironmentKey, 'Path', RawPath, Kind);
+    if State = ValueUnreadable then
       Exit;
     NextPath := RawPath;
     if Remove then
@@ -665,60 +687,106 @@ begin
         NextPath := RawPath + ';' + Entry;
     end;
     // Another program may have changed PATH since the first read.
-    if (ReadUserPath(Again) = State) and (Again = RawPath) then
+    if (ReadRegText(EnvironmentKey, 'Path', Again, KindAgain) = State) and (Again = RawPath) and (KindAgain = Kind) then
     begin
-      if RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', NextPath) then
+      if Remove and CreatedPath and (NextPath = '') then
+        Written := RegDeleteValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path')
+      else if Kind = RegSz then
+        Written := RegWriteStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', NextPath)
+      else
+        Written := RegWriteExpandStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', NextPath);
+      if Written then
+      begin
         Result := UpdateDone;
+        if not Remove then
+          CreatedPath := State = ValueMissing;
+      end;
       Exit;
     end;
   end;
 end;
 
-function ReadOwnedPathEntry(var Entry: String): Boolean;
+// ---------- Ownership records ----------
+
+function ReadRecord(const ValueName: String; var Value: String): Integer;
+var
+  Kind: Cardinal;
 begin
-  Result := RegQueryStringValue(HKEY_CURRENT_USER, SetupKey, OwnedPathValue, Entry) and (Entry <> '');
+  Result := ReadRegText(SetupKey, ValueName, Value, Kind);
 end;
 
-procedure DeleteSetupKeyIfEmpty;
+// True only if the record is gone.
+function DeleteRecord(const ValueName: String): Boolean;
+var
+  Value: String;
 begin
+  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName);
+  Result := ReadRecord(ValueName, Value) = ValueMissing;
+  if not Result then
+    Log('Record could not be deleted: ' + ValueName);
   RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, SetupKey);
   RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, SetupKeyParent);
 end;
 
-// Removes only the entry that this setup recorded as its own. False if PATH could not be changed:
+// Removes only the entry that this setup recorded as its own. False if PATH or the record could not be changed:
 // the record then stays, also after an uninstall, so that a later run can try again.
 function RemoveOwnedPathEntry: Boolean;
 var
-  Entry: String;
+  Entry, Ignored: String;
+  State: Integer;
+  CreatedPath: Boolean;
 begin
-  Result := True;
-  if ReadOwnedPathEntry(Entry) then
-    Result := UpdateUserPath(Entry, True) <> UpdateFailed;
-  if not Result then
+  State := ReadRecord(OwnedPathValue, Entry);
+  Result := State = ValueMissing;
+  if State <> ValueReadable then
     Exit;
-  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, OwnedPathValue);
-  DeleteSetupKeyIfEmpty;
+  State := ReadRecord(PathCreatedValue, Ignored);
+  if State = ValueUnreadable then
+    Exit;
+  CreatedPath := State = ValueReadable;
+  if (Entry <> '') and (UpdateUserPath(Entry, True, CreatedPath) = UpdateFailed) then
+    Exit;
+  Result := DeleteRecord(PathCreatedValue) and DeleteRecord(OwnedPathValue);
 end;
 
 function AddOwnedPathEntry(const Entry: String): Boolean;
 var
   Owned: String;
-  Outcome: Integer;
+  State, Outcome: Integer;
+  CreatedPath: Boolean;
 begin
   Result := False;
   // Windows would split or expand such a folder name.
   if (Pos(';', Entry) > 0) or (Pos('%', Entry) > 0) then
     Exit;
-  // The record can hold one entry, so the older entry must be gone first.
-  if ReadOwnedPathEntry(Owned) and (Owned <> Entry) and not RemoveOwnedPathEntry then
+  State := ReadRecord(OwnedPathValue, Owned);
+  if State = ValueUnreadable then
     Exit;
-  Outcome := UpdateUserPath(Entry, False);
+  // The record can hold one entry, so the older entry must be gone first.
+  if (State = ValueReadable) and (Owned <> Entry) and not RemoveOwnedPathEntry then
+    Exit;
+  CreatedPath := False;
+  Outcome := UpdateUserPath(Entry, False, CreatedPath);
   Result := Outcome <> UpdateFailed;
-  if (Outcome = UpdateDone) and not RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, OwnedPathValue, Entry) then
+  if Outcome <> UpdateDone then
+    Exit;
+  if CreatedPath then
+    Result := RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, PathCreatedValue, '1')
+  else
+    Result := DeleteRecord(PathCreatedValue);
+  Result := Result and RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, OwnedPathValue, Entry);
+  if Result then
+    Exit;
+  // Without the record, uninstall would leave the entry behind, so take it out again.
+  if UpdateUserPath(Entry, True, CreatedPath) = UpdateFailed then
   begin
-    // Without the record, uninstall would leave the entry behind, so take it out again.
-    UpdateUserPath(Entry, True);
-    Result := False;
+    PathLeftover := Entry;
+    Log('The PATH entry was added, but it could not be recorded or taken out again: ' + Entry);
+  end
+  else
+  begin
+    DeleteRecord(PathCreatedValue);
+    DeleteRecord(OwnedPathValue);
   end;
 end;
 
@@ -739,78 +807,86 @@ var
   Hash: String;
 begin
   Result := True;
-  if not FileExists(FileName) then
+  if IsAbsent(FileName) or DirExists(FileName) then
     Exit;
-  if not RegQueryStringValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256', Hash) then
-    Hash := '';
-  try
-    if GetSHA256OfFile(FileName) = Hash then
-      Result := DeleteFile(FileName)
-    else
-      Log('Shortcut left as it is, because this setup did not create it: ' + FileName);
-  except
-    Result := False;
-  end;
+  Result := ReadRecord(ValueName + 'SHA256', Hash) <> ValueUnreadable;
+  if Result then
+    try
+      if GetSHA256OfFile(FileName) = Hash then
+        Result := DeleteFile(FileName)
+      else
+        Log('Shortcut left as it is, because this setup did not create it: ' + FileName);
+    except
+      Result := False;
+    end;
   if not Result then
     Log('Shortcut could not be read or deleted: ' + FileName);
 end;
 
-procedure DeleteShortcutRecord(const ValueName: String);
+function DeleteShortcutRecord(const ValueName: String): Boolean;
 begin
-  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName);
-  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256');
-  DeleteSetupKeyIfEmpty;
+  Result := DeleteRecord(ValueName + 'SHA256') and DeleteRecord(ValueName);
 end;
 
 // Removes only a recorded shortcut, then its record. False, with the record kept, if that failed.
 function RemoveOwnedShortcut(const ValueName: String): Boolean;
 var
-  Recorded: String;
+  FileName: String;
+  State: Integer;
 begin
-  Result := True;
-  if not RegQueryStringValue(HKEY_CURRENT_USER, SetupKey, ValueName, Recorded) then
+  State := ReadRecord(ValueName, FileName);
+  Result := State = ValueMissing;
+  if Result then
     Exit;
-  Result := DeleteShortcutIfOwned(ValueName, Recorded);
-  // The desktop folder can have moved, with the shortcut in it (for example into OneDrive).
-  if Result and (Recorded <> ShortcutFile(ValueName)) then
-    Result := DeleteShortcutIfOwned(ValueName, ShortcutFile(ValueName));
-  if not Result then
-    Exit;
-  DeleteShortcutRecord(ValueName);
+  if State = ValueUnreadable then
+    FileName := ShortcutFile(ValueName)
+  else
+  begin
+    // The desktop folder can have moved, with the shortcut in it (for example into OneDrive).
+    // If the recorded file is still there, one in the other place is the user's copy.
+    if IsAbsent(FileName) then
+      FileName := ShortcutFile(ValueName);
+    Result := DeleteShortcutIfOwned(ValueName, FileName) and DeleteShortcutRecord(ValueName);
+  end;
+  if not Result and not IsAbsent(FileName) then
+    ShortcutsNotRemoved := ShortcutsNotRemoved + #13#10 + FileName;
 end;
 
-// False if the shortcut was skipped, because the user has one with this name, or could not be created.
-function CreateOwnedShortcut(const ValueName: String): Boolean;
+procedure CreateOwnedShortcut(const ValueName: String);
 var
   FileName: String;
-  Created: Boolean;
+  Created, Recorded: Boolean;
 begin
-  Result := False;
   FileName := ShortcutFile(ValueName);
   if not RemoveOwnedShortcut(ValueName) then
     Exit;
-  if FileExists(FileName) or DirExists(FileName) then
+  Created := False;
+  Recorded := False;
+  if not IsAbsent(FileName) then
+    Log('Shortcut skipped, because this setup did not create the existing one: ' + FileName)
+  else
+    try
+      ForceDirectories(ExtractFileDir(FileName));
+      CreateShellLink(FileName, 'Open BackThought setup in your browser', ExpandConstant('{app}\bin\backthought.cmd'), 'wizard',
+        ExpandConstant('{%USERPROFILE}'), ExpandConstant('{app}\bin\backthought.ico'), 0, SW_SHOWNORMAL);
+      Created := True;
+      Recorded := RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256', GetSHA256OfFile(FileName))
+        and RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, ValueName, FileName);
+    except
+      Log('Shortcut could not be created: ' + FileName + ': ' + GetExceptionMessage);
+    end;
+  if Recorded then
+    Exit;
+  // Without the record, uninstall would leave the shortcut behind, so take it out again.
+  if Created and not DeleteFile(FileName) then
   begin
-    Log('Shortcut skipped, because this setup did not create the existing one: ' + FileName);
+    ShortcutsLeftover := ShortcutsLeftover + #13#10 + FileName;
+    Log('The shortcut was created, but it could not be recorded or deleted again: ' + FileName);
     Exit;
   end;
-  Created := False;
-  try
-    ForceDirectories(ExtractFileDir(FileName));
-    CreateShellLink(FileName, 'Open BackThought setup in your browser', ExpandConstant('{app}\bin\backthought.cmd'), 'wizard',
-      ExpandConstant('{%USERPROFILE}'), ExpandConstant('{app}\bin\backthought.ico'), 0, SW_SHOWNORMAL);
-    Created := True;
-    Result := RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256', GetSHA256OfFile(FileName))
-      and RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, ValueName, FileName);
-  except
-    Log('Shortcut could not be created: ' + FileName + ': ' + GetExceptionMessage);
-  end;
-  // Without the record, uninstall would leave the shortcut behind.
-  if Created and not Result then
-  begin
-    DeleteFile(FileName);
+  if Created then
     DeleteShortcutRecord(ValueName);
-  end;
+  ShortcutsSkipped := ShortcutsSkipped + #13#10 + FileName;
 end;
 
 // ---------- Setup events ----------
@@ -849,7 +925,7 @@ begin
   Log('An install.ps1 installation exists. It is left as it is.');
   if not WizardSilent then
     SuppressibleMsgBox('BackThought is also installed with install.ps1 on this computer. Both can stay.' + #13#10#13#10
-      + 'The BackThought shortcuts will use this new installation. A terminal may keep running the older one until you run "install.ps1 -Uninstall".' + #13#10#13#10
+      + 'The shortcuts that this setup creates open this new installation. A terminal may keep running the older one until you run "install.ps1 -Uninstall".' + #13#10#13#10
       + VaultNote, mbInformation, MB_OK, IDOK);
 end;
 
@@ -867,26 +943,36 @@ begin
     ShowScriptInstallNotice;
 end;
 
+function QuotedLauncher: String;
+begin
+  Result := '"' + ExpandConstant('{app}\bin\backthought.cmd') + '"';
+end;
+
 procedure CreateShortcuts;
 var
-  Skipped: String;
+  Problems: String;
 begin
-  Skipped := '';
-  if not CreateOwnedShortcut(StartMenuValue) then
-    Skipped := #13#10 + ShortcutFile(StartMenuValue);
-  if not WizardIsTaskSelected('desktopicon') then
-    RemoveOwnedShortcut(DesktopValue)
-  else if not CreateOwnedShortcut(DesktopValue) then
-    Skipped := Skipped + #13#10 + ShortcutFile(DesktopValue);
-  if (Skipped <> '') and not WizardSilent then
-    SuppressibleMsgBox('BackThought is installed, but this shortcut was not created:' + Skipped + #13#10#13#10
-      + 'If you already have a shortcut with this name, setup left it as it is. To open BackThought, run:' + #13#10
-      + ExpandConstant('{app}\bin\backthought.cmd') + ' wizard', mbInformation, MB_OK, IDOK);
+  CreateOwnedShortcut(StartMenuValue);
+  if WizardIsTaskSelected('desktopicon') then
+    CreateOwnedShortcut(DesktopValue)
+  else
+    RemoveOwnedShortcut(DesktopValue);
+  Problems := '';
+  if ShortcutsSkipped <> '' then
+    Problems := Problems + #13#10#13#10 + 'Not created (if you already have a shortcut with this name, setup left it as it is):' + ShortcutsSkipped;
+  if ShortcutsNotRemoved <> '' then
+    Problems := Problems + #13#10#13#10 + 'An older BackThought shortcut that could not be removed or replaced:' + ShortcutsNotRemoved;
+  if ShortcutsLeftover <> '' then
+    Problems := Problems + #13#10#13#10 + 'Created, but uninstall will not remove it. Delete it yourself when you no longer need it:' + ShortcutsLeftover;
+  if (Problems <> '') and not WizardSilent then
+    SuppressibleMsgBox('BackThought is installed, but there was a problem with a shortcut.' + Problems + #13#10#13#10
+      + 'To open BackThought without a shortcut, run:' + #13#10 + QuotedLauncher + ' wizard', mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   PathUpdated: Boolean;
+  Leftover: String;
 begin
   if CurStep <> ssPostInstall then
     Exit;
@@ -898,15 +984,20 @@ begin
     PathUpdated := RemoveOwnedPathEntry;
   if not PathUpdated then
   begin
-    Log('The user PATH was not changed.');
+    Log('The change to the user PATH could not be completed.');
+    Leftover := '';
+    if PathLeftover <> '' then
+      Leftover := 'This entry was added to your user PATH, but uninstall will not remove it. Remove it yourself when you no longer need it:' + #13#10
+        + PathLeftover + #13#10#13#10;
     if not WizardSilent then
-      SuppressibleMsgBox('BackThought is installed, but your user PATH was not changed.' + #13#10#13#10
-        + 'In a terminal, use the full path:' + #13#10
-        + ExpandConstant('{app}\bin\backthought.cmd'), mbInformation, MB_OK, IDOK);
+      SuppressibleMsgBox('BackThought is installed, but the change to your user PATH could not be completed.' + #13#10#13#10 + Leftover
+        + 'In a terminal, use the full path:' + #13#10 + QuotedLauncher, mbInformation, MB_OK, IDOK);
   end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Problems: String;
 begin
   // Before the files go: the uninstaller can look finished to its caller before usPostUninstall runs.
   if CurUninstallStep = usUninstall then
@@ -915,12 +1006,18 @@ begin
     RemoveOwnedShortcut(StartMenuValue);
     RemoveOwnedShortcut(DesktopValue);
   end
-  else if (CurUninstallStep = usPostUninstall) and PathCleanupFailed then
+  else if CurUninstallStep = usPostUninstall then
   begin
-    Log('The BackThought entry could not be removed from the user PATH.');
-    if not UninstallSilent then
-      SuppressibleMsgBox('BackThought was removed, but its entry in your user PATH could not be removed.' + #13#10#13#10
-        + 'To remove it, edit the "Path" variable of your account in Windows Settings, or install BackThought again and then uninstall it.',
-        mbInformation, MB_OK, IDOK);
+    Problems := '';
+    if PathCleanupFailed then
+    begin
+      Log('The cleanup of the user PATH could not be completed.');
+      Problems := #13#10#13#10 + 'The cleanup of your user PATH could not be completed. If it still has a BackThought entry, edit the "Path" variable '
+        + 'of your account in Windows Settings, or install BackThought again and then uninstall it.';
+    end;
+    if ShortcutsNotRemoved <> '' then
+      Problems := Problems + #13#10#13#10 + 'This shortcut could not be removed. Delete it yourself:' + ShortcutsNotRemoved;
+    if (Problems <> '') and not UninstallSilent then
+      SuppressibleMsgBox('BackThought was removed, but something was left behind.' + Problems, mbInformation, MB_OK, IDOK);
   end;
 end;
