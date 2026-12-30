@@ -55,7 +55,8 @@ async function open(t, { mode = 'ok', ms = 20_000, ...options } = {}) {
     const answer = await http(port, 'POST', path, headers, JSON.stringify({ ...payload, pageId }));
     return { ...answer, json: JSON.parse(answer.body) };
   };
-  return { server, post, get: path => http(port, 'GET', path, headers), port, host };
+  const close = () => http(port, 'POST', '/api/close', { ...headers, 'Content-Type': 'text/plain' }, page);
+  return { server, post, close, get: path => http(port, 'GET', path, headers), port, host };
 }
 const until = async (test, what) => {
   for (const end = Date.now() + 10_000; !test();) {
@@ -104,6 +105,17 @@ it('a lock stops a running read at once and answers it as locked', async t => {
   assert.equal((await post('/api/lock')).status, 200);
   assert.equal((await read).json.code, 'locked');
   assert.equal(server.children.running, 0);
+});
+
+it('a closed page stops its running read at once', async t => {
+  const { server, post, close } = await open(t, { mode: 'sleep' });
+  server.passphrase.set(Buffer.from(SECRET));
+  const read = post('/api/search', { query: 'kitchen' }).catch(() => undefined);
+  await until(() => server.children.running === 1, 'the read');
+  assert.equal((await close()).status, 204);
+  assert.equal(server.passphrase.has(), false);
+  await until(() => server.children.running === 0, 'the end of the read');
+  assert.notEqual((await read)?.json.ok, true);
 });
 
 it('one read runs at a time, and a newer search of the same page replaces the one that waits', async t => {

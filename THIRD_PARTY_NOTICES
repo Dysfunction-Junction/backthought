@@ -19,7 +19,7 @@ BackThought bundles the following third-party components in its platform archive
    Only the compiled BackThought-*-win32-x64-setup.exe installer wraps the
    bundle directory with the Inno Setup stub.
 
-4. Lucide icons (the search and back icons of the app page)
+4. Lucide icons (the search, import and back icons of the app page)
    License: ISC
    Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part
    of Feather (MIT). All other copyright (c) for Lucide are held by Lucide
@@ -37,7 +37,7 @@ BackThought bundles the following third-party components in its platform archive
    ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
    OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-   Feather, the source of the search icon (MIT):
+   Feather, the source of the search and import icons (MIT):
    Copyright (c) 2013-2022 Cole Bemis
 
    Permission is hereby granted, free of charge, to any person obtaining a copy
