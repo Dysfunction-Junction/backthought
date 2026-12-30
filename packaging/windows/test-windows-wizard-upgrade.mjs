@@ -1,13 +1,14 @@
-// Setup wizard tests for upgrades, refusals, coexistence with install.ps1 and PATH ownership (D-27, A-68).
+// Setup wizard tests for upgrades, refusals, coexistence with install.ps1, PATH and shortcut ownership (D-27, A-68).
 // CI only: it installs into the runner's real profile and changes the runner's user PATH (restored at the end).
 //
 // Usage:
 //   node packaging/windows/test-windows-wizard-upgrade.mjs --assets-dir <dir> --version <ver> --iscc <ISCC.exe>
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync,
+  unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -16,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { inspectZip, packZip } from '../bundle/archive-codec.mjs';
 import { sha256File } from '../node/fetch-runtime.mjs';
 import {
-  powershellExe, readOwnedPathEntry, readRawPath, readUninstallEntry, requireCiRunner, runLauncher,
+  desktopFolder, powershellExe, readOwnedPathEntry, readRawPath, readSetupRecords, readUninstallEntry, requireCiRunner, runLauncher, runPs,
   startMenuShortcut, textPath, uninstallWizard, verifyInstalledManifest, windowsPowerShellEnv, writeDisplayVersion,
   writeRawUserPath,
 } from './wizard-test-lib.mjs';
@@ -43,6 +44,7 @@ const appRoot = join(programs, 'BackThoughtApp');
 const appBin = join(appRoot, 'bin');
 const scriptRoot = join(programs, 'BackThought');
 const scriptBin = join(scriptRoot, 'bin');
+const desktopShortcut = join(desktopFolder(), 'BackThought.lnk');
 const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'bt-wizard-upgrade-'));
 
 /** Adds the manifest to `files`, packs them as the 0.0.1 zip and runs the real build script on it. */
@@ -96,12 +98,13 @@ function runScriptInstaller(...args) {
   assert.equal(res.status, 0, `install.ps1 ${args.join(' ')} failed: ${res.stderr}\n${res.stdout}`);
 }
 
-/** Every folder and file below `root`, with the SHA-256 of each file. */
+/** Every folder, link and file below `root`, with the SHA-256 of each file. */
 function snapshot(root) {
   const out = {};
   for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
     const abs = join(entry.parentPath, entry.name);
-    out[relative(root, abs).replaceAll('\\', '/')] = entry.isDirectory() ? 'folder' : sha256File(abs);
+    out[relative(root, abs).replaceAll('\\', '/')] = entry.isSymbolicLink() ? `link to ${readlinkSync(abs)}`
+      : entry.isDirectory() ? 'folder' : sha256File(abs);
   }
   return out;
 }
@@ -122,8 +125,37 @@ function fileHash(path) {
 
 function assertNotInstalled() {
   assert.equal(readUninstallEntry(), null, 'BackThought must not be registered');
-  assert.equal(readOwnedPathEntry(), null, 'No PATH ownership record may exist');
-  assert(!existsSync(startMenuShortcut), 'No Start Menu shortcut may exist');
+  assert.equal(readSetupRecords(), null, 'No ownership record may exist');
+  for (const shortcut of [startMenuShortcut, desktopShortcut]) assert(!existsSync(shortcut), `No shortcut may exist: ${shortcut}`);
+}
+
+/** Opens `file` without sharing, as a program that uses it. Returns the function that lets go of it. */
+async function lockFile(file) {
+  const child = spawn(powershellExe, ['-NoProfile', '-NonInteractive', '-Command',
+    '$f = [IO.File]::Open($env:BT_TEST_LOCK, "Open", "Read", "None"); [Console]::Out.WriteLine("locked"); [void][Console]::In.ReadLine(); $f.Dispose()',
+  ], { env: windowsPowerShellEnv({ BT_TEST_LOCK: file }), stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  const exited = new Promise(done => { child.once('exit', done); });
+  const first = await Promise.race([new Promise(done => { child.stdout.once('data', chunk => done(String(chunk))); }), exited]);
+  assert.match(String(first), /^locked/u, 'The test could not lock the file');
+  return async () => {
+    child.stdin.end('\n');
+    await exited;
+  };
+}
+
+/** Adds or removes a rule that denies this user to read values of HKCU\Environment. Writing stays allowed. */
+function denyPathRead(denied) {
+  runPs([
+    '$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,',
+    '  [System.Security.AccessControl.RegistryRights]"ReadPermissions, ChangePermissions")',
+    'try {',
+    '  $acl = $k.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)',
+    '  $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+    '  $rule = New-Object System.Security.AccessControl.RegistryAccessRule($me, "QueryValues", "Deny")',
+    `  ${denied ? '$acl.AddAccessRule($rule)' : '[void]$acl.RemoveAccessRule($rule)'}`,
+    '  $k.SetAccessControl($acl)',
+    '} finally { $k.Dispose() }',
+  ]);
 }
 
 /** A refused run changes nothing: files, registration, PATH and shortcuts. */
@@ -131,9 +163,9 @@ function assertRefused(exe, args, root) {
   const state = () => ({
     files: snapshot(root),
     entry: readUninstallEntry(),
-    owned: readOwnedPathEntry(),
+    records: readSetupRecords(),
     path: readRawPath(),
-    startMenu: fileHash(startMenuShortcut),
+    shortcuts: [startMenuShortcut, desktopShortcut].map(fileHash),
   });
   const before = state();
   runSetup(exe, REFUSED, args);
@@ -179,7 +211,8 @@ const cases = {
     const patchUp = core.replace(/\d+$/u, n => String(Number(n) + 1));
     const newer = [patchUp, `${patchUp}-alpha`];
     if (version !== core) newer.push(core, `${version}.1`, `${version}.99999999999999999999`);
-    for (const registered of [...newer, 'not-a-version']) {
+    // Build metadata is refused also for a version that would be older.
+    for (const registered of [...newer, 'not-a-version', `${OLD_VERSION}+build`]) {
       writeDisplayVersion(registered);
       assertRefused(newSetup, [], appRoot);
     }
@@ -284,6 +317,37 @@ const cases = {
     assert.deepEqual(readRawPath(), before);
   },
 
+  '7b: PATH that this user may not read': async () => {
+    writeRawUserPath(textPath(BASE_PATH));
+    denyPathRead(true);
+    try {
+      assert.throws(() => readRawPath(), 'The test rule must stop PATH from being read');
+      runSetup(newSetup, 0);
+    } finally {
+      denyPathRead(false);
+    }
+    assertUserPath(BASE_PATH, 'An unreadable PATH must not be written');
+    assert.equal(readOwnedPathEntry(), null);
+    await uninstallWizard(appRoot);
+    assertUserPath(BASE_PATH);
+  },
+
+  '7c: uninstall cannot change PATH, and a reinstall owns the entry again': async () => {
+    writeRawUserPath(textPath(BASE_PATH));
+    runSetup(newSetup, 0);
+    const installed = readRawPath();
+    const unreadable = { kind: 'Binary', base64: 'QwA=' };
+    writeRawUserPath(unreadable);
+    await uninstallWizard(appRoot, appBin);
+    assert.deepEqual(readRawPath(), unreadable);
+    writeRawUserPath(installed);
+    runSetup(newSetup, 0);
+    assert.deepEqual(readRawPath(), installed, 'The entry must not be added twice');
+    assert.equal(readOwnedPathEntry(), appBin);
+    await uninstallWizard(appRoot);
+    assertUserPath(BASE_PATH, 'The entry must be gone after the second uninstall');
+  },
+
   '8: PATH with empty segments and separators at the ends': async () => {
     for (const before of ['C:\\bt-test-a;;%BT_TEST_SENTINEL%\\bin;', ';C:\\bt-test-a', '']) {
       writeRawUserPath(textPath(before));
@@ -292,6 +356,81 @@ const cases = {
       await uninstallWizard(appRoot);
       assert.deepEqual(readRawPath(), textPath(before));
     }
+  },
+
+  '9: shortcuts that the user made': async (oldSetup) => {
+    writeRawUserPath(textPath(BASE_PATH));
+    // Inno's own [Icons] section would also delete a .url file with the same name.
+    const own = [startMenuShortcut, desktopShortcut, desktopShortcut.replace(/lnk$/u, 'url')];
+    for (const file of own) writeFileSync(file, `my own ${file}\n`);
+    const assertOwn = files => {
+      for (const file of files) assert.equal(readFileSync(file, 'utf8'), `my own ${file}\n`, `The user's file changed: ${file}`);
+    };
+    for (const setup of [oldSetup, newSetup]) {
+      runSetup(setup, 0);
+      assertOwn(own);
+      assert.equal(readSetupRecords().StartMenuShortcut + readSetupRecords().DesktopShortcut, '', 'The user\'s shortcuts must not be recorded');
+    }
+    await uninstallWizard(appRoot);
+    assertOwn(own);
+    for (const file of own) unlinkSync(file);
+
+    // The user replaces our desktop shortcut after the install.
+    runSetup(oldSetup, 0);
+    for (const file of [startMenuShortcut, desktopShortcut]) assert(existsSync(file), `Missing shortcut: ${file}`);
+    assert.equal(readSetupRecords().DesktopShortcut.toLowerCase(), desktopShortcut.toLowerCase());
+    writeFileSync(desktopShortcut, `my own ${desktopShortcut}\n`);
+    runSetup(newSetup, 0);
+    assertOwn([desktopShortcut]);
+    await uninstallWizard(appRoot);
+    assertOwn([desktopShortcut]);
+    assert(!existsSync(startMenuShortcut), 'Our own Start Menu shortcut must be gone');
+    unlinkSync(desktopShortcut);
+
+    // Clearing the task on a later run removes our desktop shortcut only.
+    runSetup(newSetup, 0);
+    runSetup(newSetup, 0, ['/MERGETASKS=!desktopicon']);
+    assert(!existsSync(desktopShortcut), 'Clearing the task must remove our desktop shortcut');
+    assert(existsSync(startMenuShortcut));
+    await uninstallWizard(appRoot);
+  },
+
+  '10: a program folder replaced by a junction': async (oldSetup) => {
+    writeRawUserPath(textPath(BASE_PATH));
+    runSetup(oldSetup, 0);
+    // One folder with only generated files, and one with files of the manifest.
+    for (const [folder, file] of [['bin', 'backthought.cmd'], ['app', 'bin/backthought.mjs']]) {
+      const outside = join(work, `outside-${folder}`);
+      mkdirSync(dirname(join(outside, file)), { recursive: true });
+      writeFileSync(join(outside, file), 'outside BackThought\n');
+      const before = snapshot(outside);
+      const saved = join(work, `saved-${folder}`);
+      renameSync(join(appRoot, folder), saved);
+      symlinkSync(outside, join(appRoot, folder), 'junction');
+      assertRefused(newSetup, [], appRoot);
+      assert.deepEqual(snapshot(outside), before, 'Setup must not write through a junction');
+      unlinkSync(join(appRoot, folder));
+      renameSync(saved, join(appRoot, folder));
+    }
+    runSetup(newSetup, 0);
+    await uninstallWizard(appRoot);
+    assertUserPath(BASE_PATH);
+  },
+
+  '11: an obsolete file that is in use during the upgrade': async (oldSetup) => {
+    writeRawUserPath(textPath(BASE_PATH));
+    runSetup(oldSetup, 0);
+    const obsolete = join(appRoot, OLD_ONLY_FILE);
+    const release = await lockFile(obsolete);
+    try {
+      runSetup(newSetup, 0);
+      assert(existsSync(obsolete), 'The locked file must have survived the upgrade');
+    } finally {
+      await release();
+    }
+    await uninstallWizard(appRoot);
+    assert(!existsSync(obsolete), 'Uninstall must remove the obsolete file');
+    assertUserPath(BASE_PATH);
   },
 };
 
@@ -307,7 +446,7 @@ try {
     // Only the user files that the case itself created can be left here.
     rmSync(appRoot, { recursive: true, force: true });
   }
-  console.log('Setup wizard upgrade, refusal, coexistence and PATH tests passed.');
+  console.log('Setup wizard upgrade, refusal, coexistence, PATH and shortcut tests passed.');
 } finally {
   writeRawUserPath(originalPath);
   rmSync(work, { recursive: true, force: true });

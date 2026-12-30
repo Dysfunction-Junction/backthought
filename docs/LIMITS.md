@@ -88,6 +88,8 @@ cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, se
   BackThought.
 - **WinGet:** Follows after the first Inno Setup `.exe` wizard release and
   SignPath Foundation code signing.
+- **Installers and PATH:** Do not run two installers that change your user `PATH` at
+  the same moment. Windows cannot fully protect one program's change from another's.
 - **Supported v1 platforms:** Windows 10/11 (x64 only; Windows on ARM64 is
   refused) and Linux (x86_64 with glibc 2.35 or later; musl and root installs
   are refused). macOS is deferred.

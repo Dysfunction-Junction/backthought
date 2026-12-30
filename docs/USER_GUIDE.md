@@ -44,7 +44,8 @@ run the standard Windows installation wizard:
   the internet).
 - Adds a **BackThought** icon to your desktop and to the Start Menu. Both open
   **BackThought Setup** in your browser. The desktop icon is optional: clear
-  "Create a desktop shortcut" during setup if you do not want it.
+  "Create a desktop shortcut" during setup if you do not want it. If you already
+  have a shortcut named BackThought that setup did not create, setup leaves it alone.
 - Offers an optional checkbox to launch setup right away, and
   optionally adds `<install folder>\bin` to your user `PATH` (preserving every
   other entry and leaving system `PATH` untouched).

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
+import { isDeepStrictEqual } from 'node:util';
 import { sha256File } from '../node/fetch-runtime.mjs';
 import { runPs, systemRoot } from './user-path.mjs';
 
@@ -81,9 +82,16 @@ export function writeDisplayVersion(version) {
   ], { BT_TEST_VERSION: version });
 }
 
-/** The PATH entry that the setup wizard recorded as its own, or null when its registry key does not exist. */
+/** Everything the setup wizard recorded as its own (PATH entry and shortcuts), or null when its registry key does not exist. */
+export function readSetupRecords() {
+  return readUserRegistryStrings(SETUP_KEY, [
+    'OwnedPathEntry', 'StartMenuShortcut', 'StartMenuShortcutSHA256', 'DesktopShortcut', 'DesktopShortcutSHA256',
+  ]);
+}
+
+/** The PATH entry that the setup wizard recorded as its own, or null. */
 export function readOwnedPathEntry() {
-  return readUserRegistryStrings(SETUP_KEY, ['OwnedPathEntry'])?.OwnedPathEntry ?? null;
+  return readSetupRecords()?.OwnedPathEntry || null;
 }
 
 export function verifyInstalledManifest(installDir) {
@@ -110,17 +118,23 @@ export function runLauncher(launcher, args, env, stdinText) {
   });
 }
 
-/** Runs unins000.exe and waits for its temp copy, which can still be working when unins000.exe has returned. */
-export async function uninstallWizard(installDir) {
+/**
+ * Runs unins000.exe and waits for its temp copy, which can still be working when unins000.exe has returned.
+ * `expectedPathEntry`: the PATH record that must stay, for a run that cannot change PATH.
+ */
+export async function uninstallWizard(installDir, expectedPathEntry = null) {
   const uninstaller = join(installDir, 'unins000.exe');
   const res = spawnSync(uninstaller, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'], {
     encoding: 'utf8', windowsHide: true, timeout: 120_000,
   });
   assert.equal(res.status, 0, `unins000.exe failed (${res.status}): ${res.stderr}`);
   const deadline = Date.now() + 30_000;
-  const finished = () => !existsSync(uninstaller) && readUninstallEntry() === null && readOwnedPathEntry() === null;
+  const expectedRecords = expectedPathEntry === null ? null : {
+    OwnedPathEntry: expectedPathEntry, StartMenuShortcut: '', StartMenuShortcutSHA256: '', DesktopShortcut: '', DesktopShortcutSHA256: '',
+  };
+  const finished = () => !existsSync(uninstaller) && readUninstallEntry() === null && isDeepStrictEqual(readSetupRecords(), expectedRecords);
   while (!finished() && Date.now() < deadline) await new Promise(r => setTimeout(r, 250));
   assert(!existsSync(uninstaller), 'Uninstall must remove unins000.exe');
   assert.equal(readUninstallEntry(), null, 'Uninstall must remove the Apps & Features registry key');
-  assert.equal(readOwnedPathEntry(), null, 'Uninstall must remove the PATH ownership record');
+  assert.deepEqual(readSetupRecords(), expectedRecords, 'Unexpected ownership records after the uninstall');
 }

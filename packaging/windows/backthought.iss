@@ -69,9 +69,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"
 Source: "{#MySourceDir}\MANIFEST.sha256"; Flags: dontcopy
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-[Icons]
-Name: "{userprograms}\BackThought"; Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; IconFilename: "{app}\bin\backthought.ico"; Comment: "Open BackThought setup in your browser"
-Name: "{userdesktop}\BackThought"; Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; IconFilename: "{app}\bin\backthought.ico"; Comment: "Open BackThought setup in your browser"; Tasks: desktopicon
+; No [Icons] section: it would overwrite, and at uninstall delete, a BackThought shortcut that the user made.
+; [Code] creates the shortcuts and records them (CreateOwnedShortcut).
 
 [Run]
 Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; Description: "Launch BackThought Setup in your browser"; Flags: nowait postinstall skipifsilent shellexec
@@ -82,12 +81,22 @@ const
   SetupKeyParent = 'Software\BackThought';
   SetupKey = 'Software\BackThought\Setup';
   OwnedPathValue = 'OwnedPathEntry';
+  // Each shortcut has two values: this name (full path) and this name + 'SHA256' (its content).
+  StartMenuValue = 'StartMenuShortcut';
+  DesktopValue = 'DesktopShortcut';
   EnvironmentKey = 'Environment';
   ManifestName = 'MANIFEST.sha256';
   // The files that build-installer.mjs adds to the bundle. The manifest does not list them.
   GeneratedLauncher = 'bin/backthought.cmd';
   GeneratedIcon = 'bin/backthought.ico';
   AttrReparsePoint = $400;
+  InvalidAttributes = $FFFFFFFF;
+  ErrorSuccess = 0;
+  ErrorFileNotFound = 2;
+  ErrorPathNotFound = 3;
+  HkcuHandle = $80000001;
+  // Any registry type, without expanding %VAR%.
+  RrfAnyNoExpand = $1000FFFF;
   VaultNote = 'Your vault is not affected.';
 
   PathMissing = 0;
@@ -103,6 +112,14 @@ var
   OldManifest, NewManifest: TStringList;
   ScriptNoticeShown: Boolean;
   PathCleanupFailed: Boolean;
+
+// The preprocessor adds the at sign, because the identifier scan takes name + at sign + DLL for an email address.
+#define At Chr(64)
+function GetFileAttributes(lpFileName: String): Cardinal;
+  external 'GetFileAttributesW{#At}kernel32.dll stdcall';
+// Only the return code is used, so the three output pointers are always 0.
+function RegGetValue(Key: Cardinal; SubKey, ValueName: String; Flags, TypeOut, DataOut, SizeOut: Cardinal): Integer;
+  external 'RegGetValueW{#At}advapi32.dll stdcall';
 
 // ---------- Paths ----------
 
@@ -161,31 +178,37 @@ begin
   end;
 end;
 
-function IsReparsePoint(const Path: String): Boolean;
+// True for a link or junction, and for anything that exists but cannot be inspected.
+function IsUnsafePath(const Path: String): Boolean;
 var
-  FindRec: TFindRec;
+  Attributes: Cardinal;
+  ErrorCode: Integer;
 begin
-  Result := False;
-  if FindFirst(Path, FindRec) then
+  Attributes := GetFileAttributes(Path);
+  if Attributes <> InvalidAttributes then
+    Result := (Attributes and AttrReparsePoint) <> 0
+  else
   begin
-    Result := (FindRec.Attributes and AttrReparsePoint) <> 0;
-    FindClose(FindRec);
+    ErrorCode := DLLGetLastError;
+    Result := (ErrorCode <> ErrorFileNotFound) and (ErrorCode <> ErrorPathNotFound);
+    if Result then
+      Log('Could not inspect (error ' + IntToStr(ErrorCode) + '): ' + Path);
   end;
 end;
 
-// True if the file, or any folder between it and AppDir, is a link or junction.
-function HasReparsePoint(const AppDir, RelPath: String): Boolean;
+// The file, or the folder between it and AppDir, that is unsafe. Empty if there is none.
+function FindUnsafePart(const AppDir, RelPath: String): String;
 var
   Cur, Stop: String;
 begin
-  Result := False;
+  Result := '';
   Stop := RemoveBackslashUnlessRoot(AppDir);
   Cur := ManifestPathToFile(AppDir, RelPath);
   while Length(Cur) > Length(Stop) do
   begin
-    if IsReparsePoint(Cur) then
+    if IsUnsafePath(Cur) then
     begin
-      Result := True;
+      Result := Cur;
       Exit;
     end;
     Cur := ExtractFileDir(Cur);
@@ -242,7 +265,8 @@ begin
     Result := False;
 end;
 
-// Splits "1.2.3-pre.4+build" into its core and prerelease. False if it is not valid SemVer.
+// Splits "1.2.3-pre.4" into its core and prerelease. False if it is not valid SemVer.
+// Build metadata ("+build") is refused too, because release tags never use it.
 function SplitVersion(const Version: String; var Core, Pre: String): Boolean;
 var
   Rest: String;
@@ -250,8 +274,7 @@ var
   HasPre: Boolean;
 begin
   Result := False;
-  Rest := Version;
-  Pre := TakePart(Rest, '+');
+  Pre := Version;
   HasPre := Pos('-', Pre) > 0;
   Core := TakePart(Pre, '-');
 
@@ -443,11 +466,19 @@ begin
     + 'This version needs that name. Move or rename your file, then run this setup again. Nothing was changed.';
 end;
 
-// Every new file must land on nothing, or on a file that the installed version listed.
+// The files that every wizard version installs and that no manifest lists.
+procedure AddUnlistedFiles(const List: TStringList);
+begin
+  List.Add(LowerCase(ManifestName));
+  List.Add(GeneratedLauncher);
+  List.Add(GeneratedIcon);
+end;
+
+// Every new file must land on nothing, or on a file of the installed version, and never behind a link.
 function CheckCollisions(const AppDir: String): String;
 var
   CheckedDirs: TStringList;
-  RelPath, FileName, Parent: String;
+  RelPath, FileName, Parent, Unsafe: String;
   I: Integer;
 begin
   Result := '';
@@ -458,6 +489,13 @@ begin
     begin
       RelPath := NewManifest[I];
       FileName := ManifestPathToFile(AppDir, RelPath);
+      Unsafe := FindUnsafePart(AppDir, RelPath);
+      if Unsafe <> '' then
+      begin
+        Result := 'This item in the BackThought folder is a link or junction, or it cannot be read:' + #13#10 + Unsafe + #13#10#13#10
+          + 'Setup could overwrite files outside the BackThought folder. Remove the link or fix the access, then run this setup again. Nothing was changed.';
+        Exit;
+      end;
       if DirExists(FileName) or (FileExists(FileName) and (OldManifest.IndexOf(RelPath) < 0)) then
       begin
         Result := CollisionMessage(FileName);
@@ -494,7 +532,11 @@ begin
       + 'Setup cannot tell which files are yours. Uninstall BackThought first in Windows Settings -> Apps, then run this setup again. '
       + VaultNote + ' Nothing was changed.'
   else
+  begin
+    AddUnlistedFiles(NewManifest);
+    AddUnlistedFiles(OldManifest);
     Result := CheckCollisions(AppDir);
+  end;
 end;
 
 // ---------- Obsolete files ----------
@@ -508,14 +550,14 @@ begin
   for I := 0 to OldManifest.Count - 1 do
   begin
     RelPath := OldManifest[I];
-    if (NewManifest.IndexOf(RelPath) >= 0) or (RelPath = GeneratedLauncher) or (RelPath = GeneratedIcon) or (RelPath = LowerCase(ManifestName)) then
+    if NewManifest.IndexOf(RelPath) >= 0 then
       Continue;
     FileName := ManifestPathToFile(AppDir, RelPath);
     if not FileExists(FileName) then
       Continue;
-    if HasReparsePoint(AppDir, RelPath) then
+    if FindUnsafePart(AppDir, RelPath) <> '' then
     begin
-      Log('Obsolete file skipped (link or junction in its path): ' + FileName);
+      Log('Obsolete file skipped (link, junction or unreadable item in its path): ' + FileName);
       Continue;
     end;
     if not DeleteFile(FileName) then
@@ -543,18 +585,20 @@ begin
   Result := AnsiLowercase(RemoveBackslashUnlessRoot(Trim(S)));
 end;
 
+// Only "value not found" means missing. Any other error means unreadable, and PATH is then never written.
 function ReadUserPath(var Value: String): Integer;
+var
+  ErrorCode: Integer;
 begin
-  if RegQueryStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Value) then
-    Result := PathReadable
-  else
-  begin
-    Value := '';
-    if RegValueExists(HKEY_CURRENT_USER, EnvironmentKey, 'Path') then
-      Result := PathUnreadable
-    else
-      Result := PathMissing;
-  end;
+  Result := PathUnreadable;
+  Value := '';
+  ErrorCode := RegGetValue(HkcuHandle, EnvironmentKey, 'Path', RrfAnyNoExpand, 0, 0, 0);
+  if ErrorCode = ErrorFileNotFound then
+    Result := PathMissing
+  else if ErrorCode <> ErrorSuccess then
+    Log('The user PATH could not be read (error ' + IntToStr(ErrorCode) + ').')
+  else if RegQueryStringValue(HKEY_CURRENT_USER, EnvironmentKey, 'Path', Value) then
+    Result := PathReadable;
 end;
 
 function HasPathSegment(const RawPath, Entry: String): Boolean;
@@ -635,7 +679,14 @@ begin
   Result := RegQueryStringValue(HKEY_CURRENT_USER, SetupKey, OwnedPathValue, Entry) and (Entry <> '');
 end;
 
-// Removes only the entry that this setup recorded as its own. False if PATH could not be changed.
+procedure DeleteSetupKeyIfEmpty;
+begin
+  RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, SetupKey);
+  RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, SetupKeyParent);
+end;
+
+// Removes only the entry that this setup recorded as its own. False if PATH could not be changed:
+// the record then stays, also after an uninstall, so that a later run can try again.
 function RemoveOwnedPathEntry: Boolean;
 var
   Entry: String;
@@ -643,12 +694,10 @@ begin
   Result := True;
   if ReadOwnedPathEntry(Entry) then
     Result := UpdateUserPath(Entry, True) <> UpdateFailed;
-  // Setup keeps the record after a failure, so a later run can try again.
-  if not Result and not IsUninstaller then
+  if not Result then
     Exit;
   RegDeleteValue(HKEY_CURRENT_USER, SetupKey, OwnedPathValue);
-  RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, SetupKey);
-  RegDeleteKeyIfEmpty(HKEY_CURRENT_USER, SetupKeyParent);
+  DeleteSetupKeyIfEmpty;
 end;
 
 function AddOwnedPathEntry(const Entry: String): Boolean;
@@ -660,8 +709,9 @@ begin
   // Windows would split or expand such a folder name.
   if (Pos(';', Entry) > 0) or (Pos('%', Entry) > 0) then
     Exit;
-  if ReadOwnedPathEntry(Owned) and (Owned <> Entry) then
-    RemoveOwnedPathEntry;
+  // The record can hold one entry, so the older entry must be gone first.
+  if ReadOwnedPathEntry(Owned) and (Owned <> Entry) and not RemoveOwnedPathEntry then
+    Exit;
   Outcome := UpdateUserPath(Entry, False);
   Result := Outcome <> UpdateFailed;
   if (Outcome = UpdateDone) and not RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, OwnedPathValue, Entry) then
@@ -670,6 +720,89 @@ begin
     UpdateUserPath(Entry, True);
     Result := False;
   end;
+end;
+
+// ---------- Shortcuts ----------
+
+function ShortcutFile(const ValueName: String): String;
+begin
+  if ValueName = DesktopValue then
+    Result := ExpandConstant('{userdesktop}\BackThought.lnk')
+  else
+    Result := ExpandConstant('{userprograms}\BackThought.lnk');
+end;
+
+// Deletes the file only if it still has the exact content that this setup wrote. A path alone does not prove that:
+// the user can have replaced the shortcut with one of the same name. False if it could not be read or deleted.
+function DeleteShortcutIfOwned(const ValueName, FileName: String): Boolean;
+var
+  Hash: String;
+begin
+  Result := True;
+  if not FileExists(FileName) then
+    Exit;
+  if not RegQueryStringValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256', Hash) then
+    Hash := '';
+  try
+    if GetSHA256OfFile(FileName) = Hash then
+      Result := DeleteFile(FileName)
+    else
+      Log('Shortcut left as it is, because this setup did not create it: ' + FileName);
+  except
+    Result := False;
+  end;
+  if not Result then
+    Log('Shortcut could not be read or deleted: ' + FileName);
+end;
+
+// Removes only a recorded shortcut, then its record. False, with the record kept, if that failed.
+function RemoveOwnedShortcut(const ValueName: String): Boolean;
+var
+  Recorded: String;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKEY_CURRENT_USER, SetupKey, ValueName, Recorded) then
+    Exit;
+  Result := DeleteShortcutIfOwned(ValueName, Recorded);
+  // The desktop folder can have moved, with the shortcut in it (for example into OneDrive).
+  if Result and (Recorded <> ShortcutFile(ValueName)) then
+    Result := DeleteShortcutIfOwned(ValueName, ShortcutFile(ValueName));
+  if not Result then
+    Exit;
+  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName);
+  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256');
+  DeleteSetupKeyIfEmpty;
+end;
+
+// False if the shortcut was skipped, because the user has one with this name, or could not be created.
+function CreateOwnedShortcut(const ValueName: String): Boolean;
+var
+  FileName: String;
+  Created: Boolean;
+begin
+  Result := False;
+  FileName := ShortcutFile(ValueName);
+  if not RemoveOwnedShortcut(ValueName) then
+    Exit;
+  if FileExists(FileName) or DirExists(FileName) then
+  begin
+    Log('Shortcut skipped, because this setup did not create the existing one: ' + FileName);
+    Exit;
+  end;
+  Created := False;
+  try
+    ForceDirectories(ExtractFileDir(FileName));
+    CreateShellLink(FileName, 'Open BackThought setup in your browser', ExpandConstant('{app}\bin\backthought.cmd'), 'wizard',
+      ExpandConstant('{%USERPROFILE}'), ExpandConstant('{app}\bin\backthought.ico'), 0, SW_SHOWNORMAL);
+    Created := True;
+    Result := RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256', GetSHA256OfFile(FileName))
+      and RegWriteStringValue(HKEY_CURRENT_USER, SetupKey, ValueName, FileName);
+  except
+    Log('Shortcut could not be created: ' + FileName + ': ' + GetExceptionMessage);
+  end;
+  // Without the record, uninstall would leave the shortcut behind.
+  if Created and not Result then
+    DeleteFile(FileName);
 end;
 
 // ---------- Setup events ----------
@@ -708,7 +841,7 @@ begin
   Log('An install.ps1 installation exists. It is left as it is.');
   if not WizardSilent then
     SuppressibleMsgBox('BackThought is also installed with install.ps1 on this computer. Both can stay.' + #13#10#13#10
-      + 'The Start Menu will use this new installation. A terminal may keep running the older one until you run "install.ps1 -Uninstall".' + #13#10#13#10
+      + 'The BackThought shortcuts will use this new installation. A terminal may keep running the older one until you run "install.ps1 -Uninstall".' + #13#10#13#10
       + VaultNote, mbInformation, MB_OK, IDOK);
 end;
 
@@ -726,6 +859,23 @@ begin
     ShowScriptInstallNotice;
 end;
 
+procedure CreateShortcuts;
+var
+  Skipped: String;
+begin
+  Skipped := '';
+  if not CreateOwnedShortcut(StartMenuValue) then
+    Skipped := #13#10 + ShortcutFile(StartMenuValue);
+  if not WizardIsTaskSelected('desktopicon') then
+    RemoveOwnedShortcut(DesktopValue)
+  else if not CreateOwnedShortcut(DesktopValue) then
+    Skipped := Skipped + #13#10 + ShortcutFile(DesktopValue);
+  if (Skipped <> '') and not WizardSilent then
+    SuppressibleMsgBox('BackThought is installed, but this shortcut was not created:' + Skipped + #13#10#13#10
+      + 'If you already have a shortcut with this name, setup left it as it is. To open BackThought, run:' + #13#10
+      + ExpandConstant('{app}\bin\backthought.cmd') + ' wizard', mbInformation, MB_OK, IDOK);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   PathUpdated: Boolean;
@@ -733,6 +883,7 @@ begin
   if CurStep <> ssPostInstall then
     Exit;
   RemoveObsoleteFiles(RemoveBackslashUnlessRoot(ExpandConstant('{app}')));
+  CreateShortcuts;
   if WizardIsTaskSelected('addtopath') then
     PathUpdated := AddOwnedPathEntry(ExpandConstant('{app}\bin'))
   else
@@ -742,7 +893,7 @@ begin
     Log('The user PATH was not changed.');
     if not WizardSilent then
       SuppressibleMsgBox('BackThought is installed, but your user PATH was not changed.' + #13#10#13#10
-        + 'The Start Menu shortcut works. In a terminal, use the full path:' + #13#10
+        + 'In a terminal, use the full path:' + #13#10
         + ExpandConstant('{app}\bin\backthought.cmd'), mbInformation, MB_OK, IDOK);
   end;
 end;
@@ -751,12 +902,17 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   // Before the files go: the uninstaller can look finished to its caller before usPostUninstall runs.
   if CurUninstallStep = usUninstall then
-    PathCleanupFailed := not RemoveOwnedPathEntry
+  begin
+    PathCleanupFailed := not RemoveOwnedPathEntry;
+    RemoveOwnedShortcut(StartMenuValue);
+    RemoveOwnedShortcut(DesktopValue);
+  end
   else if (CurUninstallStep = usPostUninstall) and PathCleanupFailed then
   begin
     Log('The BackThought entry could not be removed from the user PATH.');
     if not UninstallSilent then
-      SuppressibleMsgBox('BackThought was removed, but its entry in your user PATH could not be removed. The entry does no harm.',
+      SuppressibleMsgBox('BackThought was removed, but its entry in your user PATH could not be removed.' + #13#10#13#10
+        + 'To remove it, edit the "Path" variable of your account in Windows Settings, or install BackThought again and then uninstall it.',
         mbInformation, MB_OK, IDOK);
   end;
 end;

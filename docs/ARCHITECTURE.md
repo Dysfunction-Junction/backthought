@@ -977,7 +977,8 @@ cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, se
   into `%LOCALAPPDATA%\Programs\BackThoughtApp` (or a new or empty folder the user picks) and
   adds `<install folder>\bin` to the user `PATH`, and `install.ps1` keeps
   `%LOCALAPPDATA%\Programs\BackThought`. The wizard refuses downgrades and folders or files it
-  does not own before it writes anything (`A-68`). WinGet packaging follows after the first
+  does not own before it writes anything, and leaves a shortcut that it did not create alone
+  (`A-68`). WinGet packaging follows after the first
   wizard release and code signing. No MSIX in v1, because MSIX requires a signed package.
 - Linux: tarball plus `install.sh` into the user's home; `.deb` later. glibc-based
   distributions only in v1. The installer checks the platform, architecture and C library
