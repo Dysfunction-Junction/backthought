@@ -114,7 +114,7 @@ var
   PathCleanupFailed: Boolean;
 
 // The preprocessor adds the at sign, because the identifier scan takes name + at sign + DLL for an email address.
-#define At Chr(64)
+#define At "@"
 function GetFileAttributes(lpFileName: String): Cardinal;
   external 'GetFileAttributesW{#At}kernel32.dll stdcall';
 // Only the return code is used, so the three output pointers are always 0.
