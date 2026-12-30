@@ -334,14 +334,20 @@ function isSameOrInside(parent: string, candidate: string): boolean {
   return true;
 }
 
-/** A-66 §4: known per-user Foundry install roots (plus active bundle root when running bundled). */
-function foundryInstallRoots(env: Record<string, string | undefined> = process.env): string[] {
+const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/u;
+
+/** A-66 §4, A-68: known per-user install roots (plus the active bundle root when running bundled). */
+export function foundryInstallRoots(
+  env: Record<string, string | undefined> = process.env,
+  execPath: string = process.execPath,
+): string[] {
   const roots: string[] = [];
   if (process.platform === 'win32') {
     const localAppData = env.LOCALAPPDATA && isAbsolute(env.LOCALAPPDATA)
       ? env.LOCALAPPDATA
       : join(homedir(), 'AppData', 'Local');
-    roots.push(join(localAppData, 'Programs', 'BackThought'));
+    // install.ps1, then the setup wizard.
+    roots.push(join(localAppData, 'Programs', 'BackThought'), join(localAppData, 'Programs', 'BackThoughtApp'));
   } else {
     const xdgData = env.XDG_DATA_HOME && env.XDG_DATA_HOME.startsWith('/')
       ? env.XDG_DATA_HOME
@@ -349,12 +355,13 @@ function foundryInstallRoots(env: Record<string, string | undefined> = process.e
     roots.push(join(xdgData, 'backthought-app'));
   }
   // If running from a bundled runtime `<installRoot>/runtime/node[.exe]` or `<installRoot>/versions/<ver>/runtime/node[.exe]`, guard that root.
-  const runtimeDir = dirname(resolve(process.execPath));
+  const runtimeDir = dirname(resolve(execPath));
   if (basename(runtimeDir).toLowerCase() === 'runtime') {
     const bundleDir = dirname(runtimeDir);
     roots.push(bundleDir);
     const versionsDir = dirname(bundleDir);
-    if (basename(versionsDir).toLowerCase() === 'versions') {
+    // Only a real version folder: `D:\versions\BackThought` must not protect all of `D:\`.
+    if (basename(versionsDir).toLowerCase() === 'versions' && SEMVER.test(basename(bundleDir))) {
       roots.push(dirname(versionsDir));
     }
   }

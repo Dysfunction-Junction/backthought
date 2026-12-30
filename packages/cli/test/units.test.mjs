@@ -6,7 +6,7 @@ import { homedir, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT_TIMEOUTS, parseCommandLine } from '../dist/args.js';
-import { resolveHome, runCli } from '../dist/cli.js';
+import { foundryInstallRoots, resolveHome, runCli } from '../dist/cli.js';
 import {
   MAX_NAMES_PER_CALL, nameSlices, resolveArchiveParts, sameStamps, stampParts, summarise,
 } from '../dist/commands.js';
@@ -27,6 +27,28 @@ import { closeSync, readdirSync } from 'node:fs';
 import { MUSL_LINE, needsGlibc } from '../bin/backthought.mjs';
 
 const parse = (argv, env = {}) => parseCommandLine(argv, env);
+
+test('A-68: install roots cover both Windows installers and the running bundle', () => {
+  const base = resolve('install-roots-test');
+  const node = process.platform === 'win32' ? 'node.exe' : 'node';
+  const roots = (...parts) => foundryInstallRoots({ LOCALAPPDATA: base, XDG_DATA_HOME: base }, join(base, ...parts));
+  const known = process.platform === 'win32'
+    ? [join(base, 'Programs', 'BackThought'), join(base, 'Programs', 'BackThoughtApp')]
+    : [join(base, 'backthought-app')];
+  // Not a bundle: only the known roots.
+  assert.deepEqual(roots('bin', node), known);
+  // Flat layout (setup wizard): the bundle folder.
+  assert.deepEqual(roots('app', 'runtime', node), [...known, join(base, 'app')]);
+  // Versioned layout (install scripts): the version folder and the install root.
+  for (const version of ['0.1.0', '1.20.3-rc.1']) {
+    assert.deepEqual(roots('app', 'versions', version, 'runtime', node),
+      [...known, join(base, 'app', 'versions', version), join(base, 'app')]);
+  }
+  // A flat install below a folder that is only named "versions" does not protect the folder above it.
+  for (const name of ['BackThought', '1.2', '01.2.3', '1.2.3.old-ab12cd34']) {
+    assert.deepEqual(roots('versions', name, 'runtime', node), [...known, join(base, 'versions', name)]);
+  }
+});
 
 test('ruling 5b: needsGlibc refuses Linux without glibc only', () => {
   assert.equal(needsGlibc('linux', { glibcVersionRuntime: '2.35' }), false);
