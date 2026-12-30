@@ -94,7 +94,7 @@ function showStopped() {
   $('gate-import').hidden = true;
 }
 
-/** The lock screen says that an import goes on after the lock (D-29), and nothing about what it imports. */
+/** The lock screen says that an import goes on after the lock (A-71), and nothing about what it imports. */
 function showStatus(status) {
   const box = $('gate-import');
   if (!status.importing && box.hidden) return;

@@ -1750,7 +1750,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         return;
       case '/api/status':
         // The app page's heartbeat: it learns here that the idle limit or another tab locked the vault.
-        // The lock screen can stop an import (D-29) with `importJob`, so it needs no passphrase and gets no import detail.
+        // The lock screen can stop an import (A-71) with `importJob`, so it needs no passphrase and gets no import detail.
         sendJson(response, 200, { ok: true, unlocked: passphrase.has(), importing: isImportActive(), idleMs: idleWipeMs,
           importJob: activeImport?.state === 'running' ? activeImport.jobId : null });
         return;

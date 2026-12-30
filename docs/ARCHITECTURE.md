@@ -49,7 +49,7 @@ One repository, one workspace. Runtime target: Node.js 24 LTS or newer (pinned i
 | `packages/importers` | Archive reader and per-source importers and derivers | `vault`, `index` |
 | `packages/profiles` | Profiles, collections, consent, sensitivity rules | `vault` |
 | `packages/cli` | The `foundry` command | all of the above |
-| `packages/wizard` | Loopback web UI: static assets plus a server that lives only while open (zero runtime deps; spawns `foundry` CLI per A-59) | Nothing in this repo: it runs the `cli` as a child process, and `cli` starts it (A-59) |
+| `packages/wizard` | Loopback web UI, the setup and the app page (D-28): static assets plus a server that lives only while open (zero runtime deps; spawns `foundry` CLI per A-59) | Nothing in this repo: it runs the `cli` as a child process, and `cli` starts it (A-59) |
 
 Dependency policy: `vault` and `facts-ledger` have zero runtime npm dependencies. Every
 other runtime dependency needs a line in `docs/DEPENDENCIES.md` (name, license, why it
@@ -529,7 +529,7 @@ relies on the platform for protection of any copies left by the filesystem.
 
 ### 5.6 Unlocking without a daemon
 
-There is no background agent process holding keys; the one exception is the loopback setup wizard while it is open (A-60: holds the passphrase in one unpooled `Buffer`, wiped at once when the page's close beacon arrives, on exit, Ctrl+C, or 15 minutes without a user step action; a program running as the user can read process memory while it is open). A `KeyCache` port offers three behaviours:
+There is no background agent process holding keys; the one exception is the loopback server of the setup wizard and the app page while it is open (A-60, A-71: holds the passphrase in one unpooled `Buffer`, wiped at once when the page's close beacon arrives, on exit, Ctrl+C, or 15 minutes without use; an import that was started may finish after that; a program running as the user can read process memory while it is open). A `KeyCache` port offers three behaviours:
 
 | Adapter | Behaviour |
 |---|---|
@@ -885,7 +885,7 @@ before code is written against it.
 
 Other rules: one heavy job at a time (a lock file, not a queue service); every command has
 a wall-clock limit; no command starts a process that outlives it, except a model server
-that exits after an idle timeout and the default browser opened by `foundry wizard` (A-59).
+that exits after an idle timeout and the default browser opened by `foundry wizard` or `foundry open` (A-59, A-71).
 
 ## 10. Threat model
 
@@ -903,10 +903,10 @@ that exits after an idle timeout and the default browser opened by `foundry wiza
 | A person asks for their data to be removed | Yes, with the limits in 5.7 | Key destruction |
 | Supply-chain compromise of a dependency | Reduced | Minimal dependencies, pinned versions, hash-verified releases |
 
-Network exposure in v1 is zero listening ports except the loopback wizard, which binds
+Network exposure in v1 is zero listening ports except the loopback wizard and app page (one server), which binds
 `127.0.0.1` on a random port, exchanges a one-time token for an `HttpOnly` `SameSite=Strict`
 cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, serves the page with
-`Referrer-Policy: same-origin` (everything else `no-referrer`), and serves a fixed endpoint list (A-59, A-60).
+`Referrer-Policy: same-origin` (everything else `no-referrer`), and serves a fixed endpoint list (A-59, A-60, A-71).
 
 ## 11. Relationship map and stable layout
 

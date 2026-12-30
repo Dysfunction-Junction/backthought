@@ -1,7 +1,7 @@
 // The app page's connection to BackThought (D-28 part B): requests, unlock, lock and the idle limit. No screen code.
 // Whenever the vault locks, `generation` grows, and every answer that belongs to an earlier generation is dropped.
 
-const ACTIVE_MS = 60000; // at most one sign of use per minute (D-29)
+const ACTIVE_MS = 60000; // at most one sign of use per minute (A-71)
 const IMPORT_STATUS_MS = 3000; // while the lock screen shows a running import
 const STATUS_MS = 30000; // = DEFAULT_HEARTBEAT_INTERVAL_MS in server.ts (a page is live for twice this)
 
