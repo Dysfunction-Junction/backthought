@@ -483,3 +483,25 @@ test('importers and derivers never import network modules or invoke fetch (Produ
   };
   walk(distRoot);
 });
+
+test('A-70: a calendar date without a time is marked, and only there; derived records do not carry the mark', async () => {
+  const event = (...lines) => `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n${lines.join('\r\n')}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+  const marks = (...lines) => {
+    const [ev] = parseIcalendar(event(...lines)).events;
+    return [ev.dtstart, ev.startsAllDay, ev.dtend, ev.endsAllDay];
+  };
+  const day = '2024-12-24T00:00:00Z';
+  const next = '2024-12-25T00:00:00Z';
+  assert.deepEqual(marks('DTSTART;VALUE=DATE:20241224', 'DTEND;VALUE=DATE:20241225'), [day, true, next, true]);
+  assert.deepEqual(marks('DTSTART:20241224', 'DTEND:20241225'), [day, true, next, true]);
+  assert.deepEqual(marks('DTSTART:20241224T000000Z', 'DTEND:20241225T000000Z'), [day, undefined, next, undefined], 'a timed event at midnight');
+  assert.deepEqual(marks('DTSTART;VALUE=DATE:20241399'), [undefined, undefined, undefined, undefined]);
+  assert.deepEqual(marks('DTSTART:20241224', 'DTSTART:20241224T000000Z'), [day, undefined, undefined, undefined], 'the last line counts');
+  // A timed event has exactly the fields it had before.
+  assert.deepEqual(Object.keys(parseIcalendar(event('DTSTART:20241224T000000Z')).events[0]).sort(), ['attendees', 'categories', 'dtstart']);
+  const derived = [];
+  const stored = { tags: ['calendar'] };
+  for await (const record of calendarDeriver.derive(stored, Readable.from([Buffer.from(event('SUMMARY:x', 'DTSTART;VALUE=DATE:20241224'))]))) derived.push(record);
+  assert.equal(derived[0].text, `Event: x\nStart: ${day}`);
+  assert.ok(!JSON.stringify(derived).includes('AllDay'));
+});

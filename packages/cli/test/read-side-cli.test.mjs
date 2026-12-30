@@ -7,7 +7,7 @@ import * as importers from 'importers';
 import { decodeKeyring, decodeVaultMetadata, ensureCollectionKeys, VaultWriter } from 'vault';
 import { syntheticEmail, writeZipArchive } from 'importers/fixtures';
 import { parseCommandLine, parseCursor } from '../dist/args.js';
-import { displayText, itemTitle, MAX_DERIVE_BYTES, MAX_TEXT_BYTES } from '../dist/derive.js';
+import { DERIVER_VERSION, displayText, itemTitle, loadProjection, MAX_DERIVE_BYTES, MAX_TEXT_BYTES } from '../dist/derive.js';
 import { printable, withoutHtml } from '../dist/html.js';
 import { cleanEnv, initVault, PASSPHRASE, runBin, runInline, scratch } from './helpers.mjs';
 
@@ -222,6 +222,34 @@ test('arguments: stdin values need a stdin credential, and positions and dates a
   assert.deepEqual(parseCursor('2024-01-01T00:00:00.000Z_5', false), { sourceAt: '2024-01-01T00:00:00.000Z', eventSeq: 5 });
   const parsed = parse(['search', 'q', '--fts', '--imported-from', '2024-01-01', '--imported-until', '2025-01-01']);
   assert.deepEqual([parsed.filters.fts, parsed.filters.importedFrom, parsed.filters.importedUntil], [true, '2024-01-01', '2025-01-01']);
+});
+
+const ALL_DAY = [
+  'BEGIN:VCALENDAR', 'X-WR-CALNAME:Home', 'BEGIN:VEVENT', 'SUMMARY:Trip', 'DTSTART;VALUE=DATE:20241224', 'DTEND;VALUE=DATE:20241227', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:One day', 'DTSTART:20240229', 'DTEND:20240301', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:Bad end', 'DTSTART:20240229', 'DTEND:20240229', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:No end', 'DTSTART:20240229', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:Timed', 'DTSTART:20241224T000000Z', 'DTEND:20241225T000000Z', 'END:VEVENT', 'END:VCALENDAR', '',
+].join('\r\n');
+
+test('show writes an all-day event as days, with the last day included; timed events stay instants', () => {
+  assert.equal(displayText(importers, 'text/calendar', [Buffer.from(ALL_DAY)]).text, [
+    'Calendar: Home', '', 'Event: Trip', 'Start: 2024-12-24', 'End: 2024-12-26', '', 'Event: One day', 'Start: 2024-02-29', 'End: 2024-02-29', '',
+    'Event: Bad end', 'Start: 2024-02-29', 'End: 2024-02-29', '', 'Event: No end', 'Start: 2024-02-29', '',
+    'Event: Timed', 'Start: 2024-12-24T00:00:00Z', 'End: 2024-12-25T00:00:00Z',
+  ].join('\n'));
+});
+
+test('the indexed text of an all-day event is the same as in v0.1, with the same deriver version', async () => {
+  // This text was checked against the code before the all-day change. If it changes, DERIVER_VERSION must change too.
+  const { version, derive: chunks } = await loadProjection();
+  assert.deepEqual([version, DERIVER_VERSION], [2, 2]);
+  assert.deepEqual([...chunks({ mime: 'text/calendar' }, [Buffer.from(ALL_DAY)])], [[
+    'Calendar: Home', '', 'Event: Trip', 'Start: 2024-12-24T00:00:00Z', 'End: 2024-12-27T00:00:00Z', '',
+    'Event: One day', 'Start: 2024-02-29T00:00:00Z', 'End: 2024-03-01T00:00:00Z', '',
+    'Event: Bad end', 'Start: 2024-02-29T00:00:00Z', 'End: 2024-02-29T00:00:00Z', '', 'Event: No end', 'Start: 2024-02-29T00:00:00Z', '',
+    'Event: Timed', 'Start: 2024-12-24T00:00:00Z', 'End: 2024-12-25T00:00:00Z',
+  ].join('\n')]);
 });
 
 test('markup in a plain text item is kept in show, search and timeline; in a mail it is removed', async t => {
