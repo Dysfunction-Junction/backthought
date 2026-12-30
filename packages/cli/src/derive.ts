@@ -189,7 +189,7 @@ export function itemText(parsers: Parsers, mime: string | null, bytes: Buffer, t
 export const MAX_SHOWN_CALENDAR_BYTES = 4 * 1024 * 1024;
 
 /**
- * A-70: the readable text of one item for display, from its plaintext frames, without HTML. Null when its type has no
+ * A-70: the readable text of one item for display, from its plaintext frames (`shownText`). Null when its type has no
  * text. `truncated`: the item is larger than the part that is parsed, or its text is larger than `MAX_TEXT_BYTES`.
  */
 export function displayText(parsers: Parsers, mime: string | null, frames: Iterable<Uint8Array>): { text: string | null; truncated: boolean } {
@@ -197,10 +197,15 @@ export function displayText(parsers: Parsers, mime: string | null, frames: Itera
   try {
     const budget = new TextBudget();
     if (!renderItem(parsers, mime, bytes, truncated, budget)) return { text: null, truncated: false };
-    return { text: withoutHtml(budget.text().replace(/\r\n?/gu, '\n')).trim(), truncated: truncated || budget.cut };
+    return { text: shownText(mime, budget.text().replace(/\r\n?/gu, '\n')).trim(), truncated: truncated || budget.cut };
   } finally {
     bytes.fill(0);
   }
+}
+
+/** A-70: text for display. Markup in a plain text item is what its author wrote, so it stays; other types lose HTML. */
+export function shownText(mime: string | null, text: string): string {
+  return mediaType(mime) === 'text/plain' ? text : withoutHtml(text);
 }
 
 /** A MIME type without its parameters, in lower case. */
@@ -209,11 +214,11 @@ function mediaType(mime: string | null): string {
 }
 
 /** The first line `renderItem` writes for each type, and the text it writes when the item has no title. */
-const TITLE_LINES: Readonly<Record<string, RegExp>> = {
-  'message/rfc822': /^Subject: (?!\(no subject\)$)(.+)$/mu,
-  'text/vcard': /^Contact: (.+)$/mu,
-  'text/calendar': /^(?:Calendar|Event): (?!\(untitled event\)$)(.+)$/mu,
-};
+const TITLE_LINES: ReadonlyMap<string, RegExp> = new Map([ // a Map: the MIME type is stored data, such as `constructor`
+  ['message/rfc822', /^Subject: (?!\(no subject\)$)(.+)$/mu],
+  ['text/vcard', /^Contact: (.+)$/mu],
+  ['text/calendar', /^(?:Calendar|Event): (?!\(untitled event\)$)(.+)$/mu],
+]);
 const MAX_TITLE_CHARS = 200;
 
 /**
@@ -223,8 +228,8 @@ const MAX_TITLE_CHARS = 200;
  */
 export function itemTitle(stored: string | null, mime: string | null, head: string | null): string | null {
   const first = (head ?? '').trimStart().split('\n', 1)[0]!.trimEnd();
-  const title = stored ?? TITLE_LINES[mediaType(mime)]?.exec(first)?.[1] ?? '';
-  return oneLine(withoutHtml(title), MAX_TITLE_CHARS) || null;
+  const title = stored ?? TITLE_LINES.get(mediaType(mime))?.exec(first)?.[1] ?? '';
+  return oneLine(shownText(mime, title), MAX_TITLE_CHARS) || null;
 }
 
 /** Render the item's text into `budget`. False when its type has no text deriver. A parse failure adds no text. */

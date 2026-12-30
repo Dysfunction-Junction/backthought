@@ -83,7 +83,8 @@ function prefixes(db: SqlDriver, word: string): { text: string; open: boolean }[
     }
     // One step longer: every next character the index vocabulary has after this prefix.
     let from = `${prefix}\u0001`;
-    for (;;) {
+    // Indexed text decides how many there are, so the queue counts toward the limit too.
+    while (out.length + queue.length < MAX_EXPANSIONS) {
       const term = next.get(from, `${prefix}\u{10FFFF}`)?.term;
       if (typeof term !== 'string') break;
       const point = term.codePointAt(prefix.length)!;

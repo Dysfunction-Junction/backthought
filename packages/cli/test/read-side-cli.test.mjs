@@ -1,8 +1,10 @@
 // A-70 (D-28): `search`, `timeline` and `show` through the command line. All data is synthetic.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as importers from 'importers';
+import { decodeKeyring, decodeVaultMetadata, ensureCollectionKeys, VaultWriter } from 'vault';
 import { syntheticEmail, writeZipArchive } from 'importers/fixtures';
 import { parseCommandLine, parseCursor } from '../dist/args.js';
 import { displayText, itemTitle, MAX_DERIVE_BYTES, MAX_TEXT_BYTES } from '../dist/derive.js';
@@ -21,6 +23,27 @@ const CALENDAR = [
   'DESCRIPTION:<p>Bring <b>cake</b></p><script>alert(1)</script><a href="x">link</a>', 'END:VEVENT', 'END:VCALENDAR', '',
 ].join('\r\n');
 const CONTACT = ['BEGIN:VCARD', 'VERSION:3.0', `FN:${WORDS.person} Example`, 'END:VCARD', ''].join('\r\n');
+
+/** Add one plain text item with the vault writer: no importer makes one. */
+function plantText(home, text) {
+  const directory = join(home, 'vault');
+  const collection = 'me/test-only-notes';
+  const vaultId = decodeVaultMetadata(readFileSync(join(directory, 'VAULT.json'))).vault_id;
+  const keyId = ensureCollectionKeys(join(directory, 'keyring', 'keyring.json'), vaultId, { passphrase: PASSPHRASE }, 'me', [collection]).keyIds.get(collection);
+  const unlocked = decodeKeyring(readFileSync(join(directory, 'keyring', 'keyring.json')), { passphrase: PASSPHRASE }, vaultId);
+  const writer = VaultWriter.open(directory, unlocked);
+  try {
+    const bytes = Buffer.from(text, 'utf8');
+    const size = bytes.length;
+    const [blob] = writer.appendBatch([{ type: 'blob', keyId, plaintext: bytes }]);
+    writer.appendBatch([{ type: 'event', keyId, event: {
+      ts: '2026-12-17T00:00:00Z', kind: 'item.imported', profile: 'me', collection, sensitivity: 'personal', source: 'test-only', tags: [],
+      body: { blob: blob.id, path: 'note.txt', mime: 'text/plain', size, item_key: 'a'.repeat(64) },
+    } }]);
+  } finally {
+    writer.release();
+  }
+}
 
 async function home(t) {
   const dir = scratch(t, 'foundry-read-');
@@ -201,6 +224,43 @@ test('arguments: stdin values need a stdin credential, and positions and dates a
   assert.deepEqual([parsed.filters.fts, parsed.filters.importedFrom, parsed.filters.importedUntil], [true, '2024-01-01', '2025-01-01']);
 });
 
+test('markup in a plain text item is kept in show, search and timeline; in a mail it is removed', async t => {
+  const h = await home(t);
+  plantText(h.vault, 'Use <button>Submit</button> for\u0007 the zorblatticle form.');
+  const literal = 'Use <button>Submit</button> for';
+  const [hit] = (await h.json(['search', 'zorblatticle'])).results;
+  assert.ok(hit.snippet.startsWith(literal), hit.snippet);
+  const row = (await h.json(['timeline', '--undated'])).items.find(item => item.itemId === hit.itemId);
+  assert.ok(row.snippet.startsWith(literal), row.snippet);
+  assert.ok((await h.json(['show', hit.itemId])).text.startsWith(literal));
+  for (const argv of [['search', 'zorblatticle'], ['timeline', '--undated'], ['show', hit.itemId]]) {
+    const text = await h.ok(argv);
+    assert.ok(text.includes(`${literal} the`), argv[0]);
+    assert.ok(!text.includes('\u0007'), argv[0]);
+  }
+  assert.doesNotMatch(displayText(importers, 'message/rfc822', [Buffer.from(mail(1, '', 'Sub', 'Use <button>Submit</button>'))]).text, /<\/?button/u);
+  assert.equal(itemTitle('Use <b>', 'Text/Plain; charset=utf-8', null), 'Use <b>');
+  assert.equal(itemTitle('Use <b>', 'message/rfc822', null), 'Use');
+});
+
+test('a MIME type that names an Object.prototype member gives no title', () => {
+  for (const mime of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) assert.equal(itemTitle(null, mime, 'hello'), null, mime);
+});
+
+test('withoutHtml takes linear time on a long run of spaces', () => {
+  // The first version took 8 s for 80,000 spaces, and four times as long for each doubling.
+  const started = performance.now();
+  assert.equal(withoutHtml(`<p>${' '.repeat(200_000)}x \t\ny`), `${' '.repeat(200_001)}x\ny`);
+  const took = performance.now() - started;
+  assert.ok(took < 5_000, `${Math.round(took)} ms`);
+});
+
+test('only <style> and <script> blocks are dropped, not elements whose names start the same way', () => {
+  assert.equal(withoutHtml('a<stylesheet>keep</stylesheet><style>x</style>b').replace(/ +/gu, ' '), 'a<stylesheet>keep b');
+  assert.equal(withoutHtml('a<scripture>keep</scripture><script>x</script>b').replace(/ +/gu, ' '), 'a<scripture>keep b');
+  for (const open of ['<style>', '<STYLE type="a">', '<style\n>', '<style/>']) assert.equal(withoutHtml(`a${open}x</style>b`), 'a b', open);
+});
+
 test('displayText says when text was cut, by the input limit and by the text limit', () => {
   const show = (mime, bytes) => displayText(importers, mime, [Buffer.from(bytes)]);
   assert.deepEqual(show('text/plain', 'short\r\ntext'), { text: 'short\ntext', truncated: false });
@@ -241,7 +301,10 @@ test('titles come from the first line of the text; HTML and control characters a
   }
   assert.doesNotMatch(withoutHtml(`<img alt="a>b" title="<c" ${'x'.repeat(9000)}>`), /<\/?img/iu);
   const started = Date.now();
-  for (const piece of ['<b ', '<style>', '<!--', '<script', '</p', '<', '<x a', '<x:', 'x ']) withoutHtml(piece.repeat(Math.floor(MAX_TEXT_BYTES / piece.length)));
+  for (const piece of ['<b ', '<style>', '<!--', '<script', '</p', '<', '<x a', '<x:', 'x ', '\n', ' \n', '\t', '<a ', '<a a', '<a:a',
+    '<br ', '</a ', '<style ', '<style>x</style>', '<stylesheet', '<!-- -->', '<!-- ', '&amp;', '<p>', 'a']) {
+    for (const start of ['<p>', '<p><a ', '<p><a', '<p></a']) withoutHtml(start + piece.repeat(Math.floor(MAX_TEXT_BYTES / piece.length)));
+  }
   assert.ok(Date.now() - started < 20_000, 'linear time on hostile text');
   assert.equal(printable('a\u001b[31mb\u0007\u009bc\n\td\u202e'), 'a[31mbc\n\td');
 });

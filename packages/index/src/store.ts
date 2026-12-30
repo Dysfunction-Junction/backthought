@@ -1246,6 +1246,9 @@ export interface IndexItemRecord {
  * erased or redacted item has no row, so the caller cannot tell them apart. `read` gets the plaintext frames; each
  * frame is borrowed until the next one and then zeroed. The rest of the blob is always read, so every frame is
  * authenticated, and the whole must have the blob id that the item's event names.
+ *
+ * `read` must be synchronous: the frames and the index are closed when it returns. The blob id is checked after `read`,
+ * so its result must have no effect outside (output, a file, a message) before `readIndexItem` returns it.
  */
 export function readIndexItem<T>(
   options: IndexStoreOptions, itemId: string, read: (item: IndexItemRecord, frames: Iterable<Uint8Array>) => T,
