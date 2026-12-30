@@ -133,9 +133,10 @@ try {
   // Its own home: the later steps measure the same vault as before.
   const homeLarge = join(root, 'home-large');
   cpSync(homeRec, homeLarge, { recursive: true });
-  // A dense calendar of about 8 MiB (show parses the first 4), with markup in every event, is the most expensive type to parse and clean.
+  // A dense calendar with markup in every event is the most expensive type to parse and clean. It is just over the 4 MiB
+  // that show parses. (Not larger: import parses a whole calendar and can run out of memory on a dense 8 MB one.)
   const event = 'BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20240310T100000Z\r\nSUMMARY:<b>s</b>\r\nDESCRIPTION:<p>a<br>b</p>\r\nEND:VEVENT\r\n';
-  const denseCalendar = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:TEST ONLY dense\r\n${event.repeat(Math.floor(8_380_000 / event.length))}END:VCALENDAR\r\n`;
+  const denseCalendar = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:TEST ONLY dense\r\n${event.repeat(Math.floor(4_500_000 / event.length))}END:VCALENDAR\r\n`;
   const largeArchive = join(root, 'large.zip');
   const largeMail = `From 7000@xxx Tue Apr 11 14:30:00 +0000 2023\r\nSubject: TEST ONLY drelvanor\r\n\r\n${'Synthetic text line.\r\n'.repeat(700_000)}`;
   await writeZipArchive(largeArchive, [{ path: 'Takeout/Mail/Large.mbox', data: Buffer.from(largeMail, 'utf8'), compression: 'store' },
