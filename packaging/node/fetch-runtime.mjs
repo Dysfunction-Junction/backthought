@@ -41,8 +41,10 @@ export function verifyWindowsAuthenticode(binaryPath, expectedSubject = 'OpenJS 
     'if (-not $subj.Contains($env:FOUNDRY_VERIFY_SUBJ)) { Write-Error "Unexpected signer: $subj"; exit 1 }',
     'Write-Output "Authenticode Valid: $subj"',
   ].join('; ');
+  // PowerShell 7 exports its own PSModulePath, and Windows PowerShell 5.1 then cannot load its Security module.
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'psmodulepath'));
   const out = execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    env: { ...process.env, FOUNDRY_VERIFY_BIN: resolve(binaryPath), FOUNDRY_VERIFY_SUBJ: expectedSubject },
+    env: { ...cleanEnv, FOUNDRY_VERIFY_BIN: resolve(binaryPath), FOUNDRY_VERIFY_SUBJ: expectedSubject },
     encoding: 'utf8',
     windowsHide: true,
   });
