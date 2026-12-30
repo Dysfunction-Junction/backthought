@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { cpSync, readFileSync, readdirSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,7 +56,14 @@ async function open(t, { mode = 'ok', ms = 20_000, ...options } = {}) {
     return { ...answer, json: JSON.parse(answer.body) };
   };
   const close = () => http(port, 'POST', '/api/close', { ...headers, 'Content-Type': 'text/plain' }, page);
-  return { server, post, close, get: path => http(port, 'GET', path, headers), port, host };
+  /** A request whose page goes away before the answer, and without a close beacon. */
+  const abandon = (path, payload) => {
+    const req = request({ host: '127.0.0.1', port, method: 'POST', path, headers });
+    req.on('error', () => {});
+    req.end(JSON.stringify({ ...payload, pageId: page }));
+    return () => req.destroy();
+  };
+  return { server, post, close, abandon, get: path => http(port, 'GET', path, headers), port, host };
 }
 const until = async (test, what) => {
   for (const end = Date.now() + 10_000; !test();) {
@@ -141,4 +148,74 @@ it('a sign of use restarts the idle limit; without one the passphrase is wiped',
   assert.equal((await post('/api/status')).json.unlocked, true, 'extended; and asking for the status does not extend it');
   await new Promise(done => { setTimeout(done, 900); });
   assert.equal((await post('/api/status')).json.unlocked, false);
+});
+
+const pause = ms => new Promise(done => { setTimeout(done, ms); });
+
+for (const [name, how] of [['lock', ({ post }) => post('/api/lock')], ['close', ({ close }) => close()]]) {
+  it(`a ${name} while a passphrase is checked wins: the vault stays locked`, async t => {
+    const page = await open(t, { mode: 'sleep', ms: 800 });
+    const unlock = page.post('/api/unlock', { passphrase: DEMO_PASSPHRASE });
+    await until(() => page.server.children.running === 1, 'the check');
+    await how(page); // nothing is held yet
+    const { status, json } = await unlock;
+    assert.deepEqual([status, json.code], [401, 'locked']);
+    assert.equal(page.server.passphrase.has(), false);
+  });
+}
+
+it('a lock while an unlock waits for a read wins too', async t => {
+  const { server, post } = await open(t, { mode: 'sleep', ms: 800 });
+  server.passphrase.set(Buffer.from(SECRET));
+  const read = post('/api/search', { query: 'kitchen' });
+  await until(() => server.children.running === 1, 'the read');
+  const unlock = post('/api/unlock', { passphrase: DEMO_PASSPHRASE });
+  await pause(100);
+  await post('/api/lock');
+  assert.equal((await unlock).json.code, 'locked');
+  assert.equal((await read).json.code, 'locked');
+  assert.equal(server.passphrase.has(), false);
+});
+
+for (const [path, payload] of [['init', { passphrase: 'one two', confirmPassphrase: 'one two' }],
+  ['rekey', { currentPassphrase: 'one two', newPassphrase: 'three four', confirmNewPassphrase: 'three four' }]]) {
+  it(`a lock while step 3 runs ${path}: the page still gets the only copy of the recovery key, but the vault stays locked`, async t => {
+    const vault = join(dir, `vault-${path}`);
+    cpSync(join(dir, 'vault'), vault, { recursive: true });
+    const { server, post } = await open(t, { mode: 'sleep', ms: 800, vault });
+    const step = post(`/api/step/3/${path}`, payload);
+    await until(() => server.children.running === 1, path);
+    await post('/api/lock');
+    const { json } = await step;
+    assert.equal(json.recoveryKey, 'TEST-ONLY');
+    assert.equal(json.challengeIndices.length, 4);
+    assert.equal(server.passphrase.has(), false);
+  });
+}
+
+it('an import that waits for a read does not start after a lock, also when the vault is unlocked again meanwhile', async t => {
+  const { server, post } = await open(t, { mode: 'sleep', ms: 3000 });
+  server.passphrase.set(Buffer.from(SECRET));
+  const read = post('/api/search', { query: 'kitchen' });
+  await until(() => server.children.running === 1, 'the read');
+  const start = post('/api/import', { path: join(dir, 'later.zip'), profile: 'me' });
+  await pause(100);
+  server.passphrase.wipe(); // the lock, and at once the next unlock
+  server.passphrase.set(Buffer.from(SECRET));
+  assert.equal((await start).json.code, 'locked');
+  assert.equal((await read).json.code, 'locked');
+  assert.equal(server.children.hasProtectedRunning, false);
+});
+
+it('an import that waits for a read does not start after its page went away', async t => {
+  const { server, post, abandon } = await open(t, { mode: 'sleep', ms: 1000 });
+  server.passphrase.set(Buffer.from(SECRET));
+  const read = post('/api/search', { query: 'kitchen' });
+  await until(() => server.children.running === 1, 'the read');
+  const leave = abandon('/api/import', { path: join(dir, 'later.zip'), profile: 'me' });
+  await pause(200);
+  leave();
+  await read;
+  await pause(400);
+  assert.equal(server.children.running, 0);
 });

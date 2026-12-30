@@ -3,7 +3,7 @@
 // title, the browser's history or its storage.
 import {
   createBusy, createDateRange, createDay, createEntry, createMessage, createOrder, createReader, createSearchBox,
-  createSourceFilter, dayRange, groupByDay,
+  createSourceFilter, dayProblem, dayRange, groupByDay,
 } from './app-parts.js';
 import { createSession, plainError } from './app-session.js';
 
@@ -17,10 +17,21 @@ let found = null;
 let searchRun = 0;
 let timeline = newTimeline();
 let openId = null;
+/** The open item as the list had it, and whether its text is still on its way. */
+let openListed = null;
+let opening = false;
 let openRun = 0;
+/** The way back from the reader on a narrow screen has started: a second press must not go further back. */
+let leaving = false;
 let listScroll = 0;
 let importJob = null;
 let importTimer;
+let importWarnings = '';
+/** One request for the import status at a time: the running one, and whether to ask again after it. */
+let polling = null;
+let pollAgain = false;
+let pollRun = 0;
+let starting = false;
 /** Views whose list a new search or filter changed: the open item closes if the list does not hold it. */
 const changed = new Set();
 
@@ -37,7 +48,7 @@ const sources = createSourceFilter(() => {
 });
 
 function newTimeline() {
-  return { items: [], next: null, loaded: false, ready: false, undated: [], undatedNext: null, undatedLoaded: false };
+  return { items: [], next: null, loaded: false, ready: false, undated: [], undatedNext: null, undatedLoaded: false, loading: null };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -47,9 +58,9 @@ function newTimeline() {
 /** Remove everything that came from the vault, and everything the person typed. */
 function clearContent() {
   searchRun++;
-  openRun++;
   found = null;
-  openId = null;
+  forgetOpen();
+  leaving = false;
   listScroll = 0;
   timeline = newTimeline();
   for (const id of ['search-status', 'search-results', 'timeline-status', 'timeline-days', 'undated-items', 'reader', 'import-profile',
@@ -61,9 +72,9 @@ function clearContent() {
   dates.clear();
   sources.set('');
   order.set('match');
-  clearInterval(importTimer);
-  importTimer = undefined;
-  importJob = null;
+  stopPolling();
+  starting = false;
+  importWarnings = '';
   changed.clear();
 }
 
@@ -96,6 +107,7 @@ function showStopped() {
 
 /** The lock screen says that an import goes on after the lock (A-71), and nothing about what it imports. */
 function showStatus(status) {
+  if ($('gate').hidden) return;
   const box = $('gate-import');
   if (!status.importing && box.hidden) return;
   box.hidden = false;
@@ -160,12 +172,27 @@ function show(next) {
 
 /** After a new search or filter: an item that the list does not hold any more must not stay open beside it. */
 function closeReaderIfGone() {
-  const items = view === 'search' ? found?.items ?? (found ? null : []) : view === 'timeline' && timeline.ready ? timeline.items : null;
-  if (items === null || !changed.delete(view)) return;
-  if (openId === null || items.some(item => item.itemId === openId)) return;
-  openRun++;
-  openId = null;
+  const holds = view === 'search' ? found?.items || !found ? listHolds(found?.items ?? []) : null
+    : view === 'timeline' && timeline.ready ? timelineHolds() : null;
+  if (holds === null || !changed.delete(view) || openId === null || holds) return;
+  forgetOpen();
   reader.empty();
+  if ($('shell').classList.contains('reading')) {
+    listScroll = 0; // another list
+    leaveReader();
+  }
+}
+
+const listHolds = items => items.some(item => item.itemId === openId);
+/** The items without a date are behind a button, so an open one counts when the source filter includes it. */
+const timelineHolds = () => listHolds(timeline.items) || listHolds(timeline.undated)
+  || (openListed?.date === null && (!sources.value() || openListed.source === sources.value()));
+
+/** No item is open, and the answer for one that is on its way does not count. */
+function forgetOpen() {
+  openRun++;
+  openId = openListed = null;
+  opening = false;
 }
 
 const openEntry = () => [...document.querySelectorAll('.list:not([hidden]) .entry')].find(entry => entry.dataset.item === openId);
@@ -181,6 +208,8 @@ function markOpen() {
 async function openItem(item) {
   const run = ++openRun;
   openId = item.itemId;
+  openListed = item;
+  opening = true;
   markOpen();
   reader.busy();
   const pressed = document.activeElement;
@@ -194,6 +223,7 @@ async function openItem(item) {
   const from = document.activeElement;
   const result = await session.show(item.itemId);
   if (run !== openRun || result.ignore) return;
+  opening = false;
   if (!result.ok) {
     reader.error(result.error);
     return;
@@ -205,15 +235,28 @@ async function openItem(item) {
 }
 
 function leaveReader() {
-  if ($('shell').classList.contains('reading')) history.back(); // `popstate` shows the list
-  else openEntry()?.focus();
+  if (!$('shell').classList.contains('reading')) backToEntry();
+  else if (!leaving) {
+    leaving = true;
+    history.back(); // `popstate` shows the list
+  }
 }
 
 function showList() {
+  leaving = false;
   if (!$('shell').classList.contains('reading')) return;
   $('shell').classList.remove('reading');
   window.scrollTo(0, listScroll);
+  backToEntry();
+}
+
+/** To the entry in the list. An item that is still loading is given up: its late answer must not take the focus. */
+function backToEntry() {
   openEntry()?.focus({ preventScroll: true });
+  if (!opening) return;
+  forgetOpen();
+  markOpen();
+  reader.empty();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -236,11 +279,11 @@ async function search(query = box.words()) {
     closeReaderIfGone();
     return;
   }
-  const { first, last } = dates.value();
+  const problem = dayProblem(dates.value());
   found = { query, items: null, more: false };
-  if (first && last && first > last) {
+  if (problem) {
     $('search-status').textContent = '';
-    $('search-results').replaceChildren(createMessage('Check the dates', 'The first day is after the last day.'));
+    $('search-results').replaceChildren(createMessage('Check the dates', problem));
     return;
   }
   $('search-status').textContent = '';
@@ -289,32 +332,31 @@ function renderResults() {
 // Timeline
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** Load the first or the next page: of the days, or (`undated`) of the items without a date. */
+/** Load the first or the next page: of the days, or (`undated`) of the items without a date. One at a time. */
 async function loadTimeline(undated = false) {
   const state = timeline;
-  const first = !undated && !state.loaded;
-  const button = undated ? $('undated-more') : $('timeline-more');
+  if (state.loading) return;
+  const first = !state.loaded;
   const before = undated ? state.undatedNext : state.next;
+  state.loading = undated ? 'undated' : 'days';
+  state.loaded = true;
   $('timeline-status').textContent = '';
   if (first) {
-    state.loaded = true;
-    $('undated').hidden = true;
+    $('undated').hidden = $('timeline-more').hidden = true;
     $('undated-items').replaceChildren();
-    button.hidden = true;
     $('timeline-days').replaceChildren(createBusy('Loading...'));
   }
-  const label = button.textContent;
-  button.disabled = true;
-  if (!first) button.textContent = 'Loading...';
+  renderTimelineButtons();
   const result = await session.timeline({ ...only(), ...(before ? { before } : {}), ...(undated ? { undated: true } : {}) });
-  button.disabled = false;
-  if (!first) button.textContent = label;
-  if (state !== timeline || result.ignore) return;
+  if (state !== timeline) return; // another filter, or locked: the view and its buttons belong to a newer list
+  state.loading = null;
+  renderTimelineButtons();
   if (!result.ok) {
+    const text = result.ignore ? 'Choose Timeline to try again.' : result.error;
     if (first) {
-      state.loaded = false;
-      $('timeline-days').replaceChildren(createMessage(result.code === 'importing' ? 'Import running' : 'The timeline did not load', result.error));
-    } else $('timeline-status').textContent = result.error;
+      state.loaded = false; // the next visit loads again
+      $('timeline-days').replaceChildren(createMessage(result.code === 'importing' ? 'Import running' : 'The timeline did not load', text));
+    } else if (!result.ignore) $('timeline-status').textContent = text;
     return;
   }
   if (undated) {
@@ -332,6 +374,16 @@ async function loadTimeline(undated = false) {
   if (!first) [...document.querySelectorAll('#timeline-view .entry')].find(entry => entry.dataset.item === result.items[0]?.itemId)?.focus();
 }
 
+/** Both buttons follow the current list, never an older answer. */
+function renderTimelineButtons() {
+  const { loading, undatedLoaded } = timeline;
+  for (const [id, kind, text] of [['timeline-more', 'days', 'Load more'],
+    ['undated-more', 'undated', undatedLoaded ? 'Load more without a date' : 'Show items without a date']]) {
+    $(id).disabled = loading !== null;
+    $(id).textContent = loading === kind ? 'Loading...' : text;
+  }
+}
+
 /** All loaded items are grouped again each time, so a day that spans two pages stays one group. */
 function renderTimeline() {
   const { items, next, undated, undatedNext, undatedLoaded } = timeline;
@@ -342,9 +394,8 @@ function renderTimeline() {
   $('undated').hidden = false;
   $('undated-items').replaceChildren(...undated.map(item => createEntry(item, entryOptions({ when: 'day' }))));
   $('undated-none').hidden = !(undatedLoaded && undated.length === 0);
-  const more = $('undated-more');
-  more.hidden = undatedLoaded && undatedNext === null;
-  more.textContent = undatedLoaded ? 'Load more without a date' : 'Show items without a date';
+  $('undated-more').hidden = undatedLoaded && undatedNext === null;
+  renderTimelineButtons();
   markOpen();
 }
 
@@ -366,18 +417,22 @@ function importMessage(title, note = '') {
 
 async function startImport(event) {
   event.preventDefault();
+  stopPolling(); // an answer about an older import must not replace this one
+  starting = true;
   $('import-start').disabled = true;
   $('import-summary').hidden = $('import-see').hidden = true;
   importMessage('Starting...');
   const result = await session.startImport({ path: $('import-path').value, profile: $('import-profile').value });
   if (result.ignore) return;
+  starting = false;
   if (!result.ok) {
     $('import-start').disabled = false;
     importMessage('The import did not start', plainError(result.error, 'Check the path and try again.'));
     return;
   }
   timeline = newTimeline();
-  await pollImport((result.warnings ?? []).join(' '));
+  importWarnings = (result.warnings ?? []).join(' ');
+  await pollImport();
 }
 
 const IMPORT_STATE = {
@@ -385,18 +440,51 @@ const IMPORT_STATE = {
   succeeded: 'Import finished', cancelled: 'Import cancelled', failed: 'The import did not finish',
 };
 
-async function pollImport(warnings = '') {
-  const result = await session.importStatus();
-  if (result.ignore || !result.ok) return;
-  const { job } = result;
+function stopPolling() {
+  clearInterval(importTimer);
+  importTimer = undefined;
+  importJob = null;
+  polling = null;
+  pollAgain = false;
+  pollRun++;
+}
+
+/** Ask for the state of the import. A call during a request asks once more after it, so answers never overtake. */
+function pollImport() {
+  if (starting) return undefined;
+  if (polling) {
+    pollAgain = true;
+    return polling;
+  }
+  const run = pollRun;
+  const ask = async () => {
+    do {
+      pollAgain = false;
+      const result = await session.importStatus();
+      if (run !== pollRun) return;
+      if (result.ok) showImport(result.job);
+    } while (pollAgain && run === pollRun);
+    if (run === pollRun) polling = null;
+  };
+  polling = ask();
+  return polling;
+}
+
+function showImport(job) {
   const active = job !== null && ['running', 'cancelling', 'finalizing'].includes(job.state);
   $('import-start').disabled = active;
   $('import-cancel').hidden = !active || job.state !== 'running';
-  if (job === null) return;
+  if (job === null) {
+    if (importTimer !== undefined) $('import-result').hidden = true; // it said that an import is running
+    clearInterval(importTimer);
+    importTimer = undefined;
+    importJob = null;
+    return;
+  }
   importJob = job.jobId;
   if (active) {
-    importMessage(IMPORT_STATE[job.state], `${elapsed(job.elapsedMs)} so far. Search and Timeline work again when it is finished. ${warnings}`.trim());
-    importTimer ??= setInterval(() => { void pollImport(warnings); }, IMPORT_POLL_MS);
+    importMessage(IMPORT_STATE[job.state], `${elapsed(job.elapsedMs)} so far. Search and Timeline work again when it is finished. ${importWarnings}`.trim());
+    importTimer ??= setInterval(() => { if (!polling) void pollImport(); }, IMPORT_POLL_MS);
     return;
   }
   clearInterval(importTimer);

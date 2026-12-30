@@ -128,6 +128,7 @@ declare module 'node:http' {
     statusCode: number;
     headersSent: boolean;
     writableEnded: boolean;
+    readonly destroyed: boolean;
     on(event: 'close', listener: () => void): this;
     setHeader(name: string, value: string | readonly string[]): this;
     end(body?: string | Uint8Array, callback?: () => void): this;

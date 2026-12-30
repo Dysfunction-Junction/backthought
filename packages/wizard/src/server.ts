@@ -319,7 +319,10 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   const linkUsedPage = options.page === 'app' ? APP_LINK_USED_PAGE : LINK_USED_PAGE;
   /** The one read (`search`, `timeline`, `show`) that runs now. */
   let activeRead: RunningChildHandle | undefined;
-  /** Grows whenever the vault locks: a read that started before never answers with content after. */
+  /**
+   * Grows on every lock, close and idle wipe, also when nothing was held. A request remembers it on arrival. If it grew
+   * meanwhile, the request must not answer with content, hold a passphrase or start an import.
+   */
   let lockCount = 0;
   const passphrase = new PassphraseHolder(idleWipeMs, () => {
     lockCount++;
@@ -432,18 +435,26 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     while (activeRead !== undefined && !closing) await delayMs(READ_TURN_MS);
   };
 
+  /** False, with the answer sent, if the vault was locked or the page went away since the request came. */
+  const stillWanted = (lockedAt: number, response: ServerResponse): boolean => {
+    if (lockCount === lockedAt && !closing && !response.destroyed) return true;
+    sendJson(response, LOCKED.status, LOCKED.body);
+    return false;
+  };
+
   /** One read, one child (B4). It waits while another keyed child runs; while an import runs it says so at once. */
-  const handleRead = async (command: ReadCommand, page: string, payload: Record<string, unknown>, response: ServerResponse) => {
+  const handleRead = async (
+    command: ReadCommand, page: string, payload: Record<string, unknown>, response: ServerResponse, lockedAt: number,
+  ) => {
     const home = requireStepsUnlocked(response);
     if (home === undefined) return;
     const locked = () => sendJson(response, LOCKED.status, LOCKED.body);
-    if (!passphrase.has()) return locked();
+    if (!passphrase.has() || lockCount !== lockedAt) return locked();
     passphrase.touch();
     const request = readRequest(command, payload);
     if (typeof request === 'string') return sendJson(response, 200, { ok: false, code: 'failed', error: request });
 
     const turn = `${page} ${command}`;
-    const lockedAt = lockCount;
     let replaced = false;
     const replace = () => { replaced = true; };
     waitingReads.get(turn)?.();
@@ -715,7 +726,21 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
   };
 
-  const stepThreeInit = async (payload: Record<string, unknown>, response: ServerResponse) => {
+  /**
+   * After `init` or `rekey`: hold the new passphrase and recovery key for the next steps, and pick the groups to ask for.
+   * After a lock or a close meanwhile, hold neither. The page still gets the recovery key, because the vault has it
+   * already and nothing shows it again; the person then confirms with the whole key.
+   */
+  const holdNewKeys = (pass: string, recoveryKey: string, lockedAt: number): number[] => {
+    unlockFailures = 0;
+    if (lockCount !== lockedAt) return pickChallengeIndices();
+    const bytes = Buffer.alloc(Buffer.byteLength(pass, 'utf8'));
+    bytes.write(pass, 'utf8');
+    passphrase.set(bytes);
+    return setPendingRecovery(recoveryKey);
+  };
+
+  const stepThreeInit = async (payload: Record<string, unknown>, response: ServerResponse, lockedAt: number) => {
     passphrase.touch();
     if (activeHome === undefined) {
       sendJson(response, 200, { ok: false, error: 'Finish Step 2 (Location) first.' });
@@ -747,11 +772,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       const result = await children.run({ command: 'init', vault: targetHome, secrets: [pass] });
       const body = isPlainObject(result.json) ? result.json : undefined;
       if (result.code === 0 && body?.ok === true && typeof body.recoveryKey === 'string' && activeHome === targetHome) {
-        const passBuf = Buffer.alloc(Buffer.byteLength(pass, 'utf8'));
-        passBuf.write(pass, 'utf8');
-        passphrase.set(passBuf);
-        unlockFailures = 0;
-        const challengeIndices = setPendingRecovery(body.recoveryKey);
+        const challengeIndices = holdNewKeys(pass, body.recoveryKey, lockedAt);
         writeWizardProgress(targetHome, 2, false);
         sendJson(response, 200, {
           ok: true,
@@ -847,7 +868,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
   };
 
-  const stepThreeRekey = async (payload: Record<string, unknown>, response: ServerResponse) => {
+  const stepThreeRekey = async (payload: Record<string, unknown>, response: ServerResponse, lockedAt: number) => {
     passphrase.touch();
     if (activeHome === undefined) {
       sendJson(response, 200, { ok: false, error: 'Finish Step 2 (Location) first.' });
@@ -903,11 +924,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       });
       const body = isPlainObject(result.json) ? result.json : undefined;
       if (result.code === 0 && body?.ok === true && typeof body.recoveryKey === 'string' && activeHome === targetHome) {
-        const nextBuf = Buffer.alloc(Buffer.byteLength(newPass, 'utf8'));
-        nextBuf.write(newPass, 'utf8');
-        passphrase.set(nextBuf);
-        unlockFailures = 0;
-        const challengeIndices = setPendingRecovery(body.recoveryKey);
+        const challengeIndices = holdNewKeys(newPass, body.recoveryKey, lockedAt);
         if (!response.writableEnded) {
           sendJson(response, 200, {
             ok: true,
@@ -950,7 +967,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   };
 
   /** A-64 §1: Verify passphrase via read-only `profile list --json`, bound to `activeHome`. Never sets recoveryKeyConfirmed. */
-  const handleUnlock = async (payload: Record<string, unknown>, response: ServerResponse) => {
+  const handleUnlock = async (payload: Record<string, unknown>, response: ServerResponse, lockedAt: number) => {
     if (activeHome === undefined) {
       sendJson(response, 400, { ok: false, code: 'no_vault', error: 'Finish Step 2 (Location) first.' });
       return;
@@ -981,6 +998,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       const result = await children.run({ command: 'profile list', vault: targetHome, secrets: [pass] });
       const maskedProfiles = result.code === 0 ? projectMaskedProfiles(result.json) : undefined;
       if (result.code === 0 && maskedProfiles !== undefined && activeHome === targetHome) {
+        if (!stillWanted(lockedAt, response)) return; // locked while the passphrase was checked: do not hold it
         const passBuf = Buffer.alloc(Buffer.byteLength(pass, 'utf8'));
         passBuf.write(pass, 'utf8');
         passphrase.set(passBuf);
@@ -1259,7 +1277,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   };
 
   /** Step 5: list masked profiles and consent records (never --reveal; explicitly projects public fields). */
-  const stepFiveList = async (response: ServerResponse) => {
+  const stepFiveList = async (response: ServerResponse, lockedAt: number) => {
     const home = requireStepsUnlocked(response);
     if (home === undefined) return;
     passphrase.touch();
@@ -1277,12 +1295,14 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         sendJson(response, 200, { ok: false, error: profRes.errorLine ?? 'Could not list profiles.' });
         return;
       }
+      if (!stillWanted(lockedAt, response)) return;
       const passB = passphrase.copy();
       if (passB === undefined) {
         sendJson(response, 401, { ok: false, code: 'passphrase_required', error: 'Enter your passphrase to continue.' });
         return;
       }
       const consRes = await children.run({ command: 'consent list', vault: home, secrets: [passB] });
+      if (!stillWanted(lockedAt, response)) return;
       const consents = consRes.code === 0 ? projectMaskedConsents(consRes.json) : undefined;
       if (consents === undefined) {
         sendJson(response, 200, { ok: false, error: consRes.errorLine ?? 'Could not list consent records.' });
@@ -1683,6 +1703,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
 
+    const lockedAt = lockCount; // before the first wait
     let body: Buffer;
     try {
       body = await readBody(request);
@@ -1764,17 +1785,17 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         sendJson(response, 200, { ok: true });
         return;
       case '/api/search':
-        await handleRead('search', id, jsonPayload, response);
+        await handleRead('search', id, jsonPayload, response, lockedAt);
         return;
       case '/api/timeline':
-        await handleRead('timeline', id, jsonPayload, response);
+        await handleRead('timeline', id, jsonPayload, response, lockedAt);
         return;
       case '/api/show':
-        await handleRead('show', id, jsonPayload, response);
+        await handleRead('show', id, jsonPayload, response, lockedAt);
         return;
       case '/api/unlock':
         await afterRead();
-        await handleUnlock(jsonPayload, response);
+        if (stillWanted(lockedAt, response)) await handleUnlock(jsonPayload, response, lockedAt);
         return;
       case '/api/step/1':
         await stepOne(response);
@@ -1786,7 +1807,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         stepTwoSave(jsonPayload, response);
         return;
       case '/api/step/3/init':
-        await stepThreeInit(jsonPayload, response);
+        await stepThreeInit(jsonPayload, response, lockedAt);
         return;
       case '/api/step/3/confirm-groups':
         stepThreeConfirmGroups(jsonPayload, response);
@@ -1795,7 +1816,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         await stepThreeVerifyRecovery(jsonPayload, response);
         return;
       case '/api/step/3/rekey':
-        await stepThreeRekey(jsonPayload, response);
+        await stepThreeRekey(jsonPayload, response, lockedAt);
         return;
       case '/api/step/4/status':
         await stepFourStatus(response);
@@ -1814,7 +1835,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         return;
       case '/api/step/5/list':
         await afterRead();
-        await stepFiveList(response);
+        if (stillWanted(lockedAt, response)) await stepFiveList(response, lockedAt);
         return;
       case '/api/step/5/profile':
         await stepFiveAddProfile(jsonPayload, response);
@@ -1830,7 +1851,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         return;
       case '/api/import':
         await afterRead();
-        stepSixStartImport(jsonPayload, response);
+        // Once started it goes on after a lock (A-71), but a lock or a closed page before that means: do not start.
+        if (stillWanted(lockedAt, response)) stepSixStartImport(jsonPayload, response);
         return;
       case '/api/import/cancel':
         stepSixCancelImport(jsonPayload, response);

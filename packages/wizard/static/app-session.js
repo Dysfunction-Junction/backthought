@@ -25,6 +25,7 @@ export function createSession({ onLock, onStop, onStatus }) {
   let pageId = newPageId();
   let generation = 0;
   let unlocked = false;
+  let unlocking = false;
   let stopped = false;
   let idleMs = 0;
   let idleTimer;
@@ -32,7 +33,14 @@ export function createSession({ onLock, onStop, onStatus }) {
   let importTimer;
   // Tells the other tabs of this BackThought at once that the vault is locked. It carries no data.
   const tabs = new BroadcastChannel('backthought');
-  tabs.addEventListener('message', event => { if (event.data === 'locked' && unlocked) locked('tab'); });
+  tabs.addEventListener('message', event => {
+    if (event.data !== 'locked' || stopped) return;
+    if (unlocked || unlocking) locked('tab');
+    else {
+      generation++; // answers on their way are from before the lock
+      void status();
+    }
+  });
 
   const post = (path, payload) => fetch(path, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -41,7 +49,7 @@ export function createSession({ onLock, onStop, onStatus }) {
 
   function locked(reason) {
     generation++;
-    unlocked = false;
+    unlocked = unlocking = false;
     clearTimeout(idleTimer);
     onLock(reason);
   }
@@ -60,7 +68,7 @@ export function createSession({ onLock, onStop, onStatus }) {
       const body = await response.json();
       if (from !== generation) return IGNORE;
       if (response.status === 401 && body.code !== 'wrong_passphrase') {
-        locked('idle');
+        locked(unlocked ? 'idle' : 'tab');
         return IGNORE;
       }
       return body.code === 'replaced' ? IGNORE : body;
@@ -75,8 +83,11 @@ export function createSession({ onLock, onStop, onStatus }) {
     if (stopped) return;
     const result = await answer(post('/api/status'));
     if (!result.ok) return;
-    idleMs = result.idleMs;
     if (unlocked && !result.unlocked) locked('idle');
+    if (idleMs !== result.idleMs) {
+      idleMs = result.idleMs;
+      if (unlocked) watchIdle();
+    }
     onStatus(result);
     clearTimeout(importTimer);
     if (!unlocked && result.importing) importTimer = setTimeout(() => { void status(); }, IMPORT_STATUS_MS);
@@ -102,8 +113,15 @@ export function createSession({ onLock, onStop, onStatus }) {
   for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) window.addEventListener(type, active, { passive: true, capture: true });
 
   async function unlock(passphrase) {
+    unlocking = true;
     const result = await call('/api/unlock', { passphrase });
-    if (result.ok) unlocked = true;
+    if (result.ignore) return result; // a lock came first, and `locked` has cleaned up
+    unlocking = false;
+    if (result.ok) {
+      generation++; // a status answer that left before this still says "locked"
+      unlocked = true;
+      void status();
+    }
     return result;
   }
 

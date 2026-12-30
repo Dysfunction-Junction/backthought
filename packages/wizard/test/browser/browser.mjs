@@ -102,6 +102,42 @@ class Page {
   }
   disconnect() { this.#socket.close(); }
 
+  // ----- Answers that come late -----
+
+  /** Holds the next answer for `path` until `release(name)`. `answer` replaces what the server said. */
+  hold(path, name, answer) {
+    return this.js((path, name, answer) => {
+      window.held ??= {};
+      window.sent ??= [];
+      if (!window.realFetch) {
+        window.realFetch = window.fetch;
+        window.fetch = async (url, options) => {
+          window.sent.push([url, options?.body]);
+          const key = Object.keys(window.held).find(key => window.held[key].path === url && !window.held[key].taken);
+          if (!key) return window.realFetch(url, options);
+          const entry = window.held[key];
+          entry.taken = true;
+          const response = await window.realFetch(url, options);
+          const body = entry.answer ?? await response.json();
+          entry.here = true;
+          await entry.wait;
+          return new Response(JSON.stringify(body), { status: entry.answer ? 200 : response.status });
+        };
+      }
+      const entry = { path, answer };
+      entry.wait = new Promise(done => { entry.release = done; });
+      window.held[name] = entry;
+    }, path, name, answer);
+  }
+  waits(name) { return this.until(`window.held.${name}.here === true`, `the held answer ${name}`); }
+  async release(name) {
+    await this.js(`window.held.${name}.release()`);
+    await sleep(200);
+  }
+  /** How often the page asked for `path` since the first `hold`, and what it sent last. */
+  asked(path) { return this.js(path => window.sent.filter(([url]) => url === path).length, path); }
+  async lastSent(path) { return JSON.parse(await this.js(path => window.sent.filter(([url]) => url === path).at(-1)[1], path)); }
+
   // ----- The app page -----
 
   async unlock(passphrase) {

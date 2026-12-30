@@ -19,7 +19,10 @@ export class PassphraseHolder {
   readonly #idleMs: number;
   readonly #onWipe: () => void;
 
-  /** `onWipe` runs each time a held passphrase is dropped for good (not when `set` replaces it). */
+  /**
+   * `onWipe` runs on every `wipe`, also when nothing is held: a lock must also stop an unlock that is still being
+   * checked. It does not run when `set` replaces a passphrase.
+   */
   constructor(idleMs: number = DEFAULT_IDLE_WIPE_MS, onWipe: () => void = () => {}) {
     this.#idleMs = idleMs;
     this.#onWipe = onWipe;
@@ -57,9 +60,8 @@ export class PassphraseHolder {
 
   /** Zero and drop the held bytes and stop the idle timer. Safe to call more than once. */
   wipe(): void {
-    const held = this.has();
     this.#drop();
-    if (held) this.#onWipe();
+    this.#onWipe();
   }
 
   #drop(): void {

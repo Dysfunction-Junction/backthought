@@ -418,3 +418,204 @@ test('two tabs: a lock or a close in one clears the other at once', async t => {
   await page.unlock(DEMO_PASSPHRASE); // the server is still there
   assertQuiet(page);
 });
+
+// ----- Answers that come late (each is held in the page, so the order is certain) -----
+
+test('late answers: a lock in another tab wins over an unlock', async t => {
+  const { page, server } = await start(t);
+  const second = await browser.page();
+  t.after(() => second.close());
+  await second.open(`http://127.0.0.1:${server.port}/`);
+  await second.unlock(DEMO_PASSPHRASE);
+  await page.hold('/api/unlock', 'unlock');
+  await page.js("document.getElementById('passphrase').focus()");
+  await page.type(DEMO_PASSPHRASE);
+  await page.enter();
+  await page.waits('unlock');
+  await second.click('#lock');
+  await sleep(200);
+  await page.release('unlock');
+  assert.equal(await page.shows('#shell'), false, 'the late answer does not open the page');
+  assert.equal(await page.js("document.getElementById('unlock').disabled"), false);
+  assertQuiet(page);
+});
+
+test('late answers: a status from before the unlock does not lock the page again', async t => {
+  const { page } = await start(t);
+  await page.hold('/api/status', 'status');
+  await page.js("document.dispatchEvent(new Event('visibilitychange'))");
+  await page.waits('status');
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.release('status');
+  assert.equal(await page.shows('#shell'), true, 'the old status does not lock the page');
+  assertQuiet(page);
+});
+
+test('360 px: Back while an item loads drops it, without a focus jump', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.hold('/api/show', 'show');
+  await page.js("[...document.querySelectorAll('.list:not([hidden]) .entry')].find(entry => entry.textContent.includes('Tile color')).click()");
+  await page.waits('show');
+  await page.js("document.querySelector('.back').click()");
+  await page.until("document.getElementById('search-view').checkVisibility()", 'the list');
+  await page.js("document.getElementById('query').focus()");
+  await page.release('show');
+  assert.equal(await page.js('document.activeElement.id'), 'query', 'no focus jump');
+  assert.equal(await page.js("document.getElementById('reader').textContent"), 'Choose an item to read it here.');
+  assertQuiet(page);
+});
+
+test('360 px: pressing Back twice stays in the app', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.openItem('Tile color');
+  await page.js("{ const back = document.querySelector('.back'); back.click(); back.click(); }");
+  await sleep(500);
+  assert.equal(await page.js("document.getElementById('shell')?.checkVisibility() ?? false"), true, 'still in the app');
+  assert.equal(await page.shows('#search-view'), true);
+});
+
+test('360 px: a filter that closes the open item shows the list', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.openItem('Tile color');
+  assert.equal(await page.shows('#search-view'), false);
+  await page.only('Calendar');
+  await sleep(300);
+  assert.equal(await page.shows('#search-view'), true, 'the list, not an empty reader');
+  assertQuiet(page);
+});
+
+test('timeline: an open item without a date stays open when the filter includes it', async t => {
+  const { page } = await unlocked(t);
+  await page.go('timeline');
+  await page.click('#undated-more');
+  await page.until("document.querySelectorAll('#undated-items .entry').length === 5", 'the items without a date');
+  const name = await page.js("[...document.querySelectorAll('#undated-items .entry')].find(entry => entry.querySelector('.source.contacts')).querySelector('.entry-title').textContent");
+  await page.openItem(name);
+  await page.only('Contacts');
+  assert.equal(await page.text('#reader h1'), name);
+  await page.only('Mail');
+  assert.equal(await page.text('#reader'), 'Choose an item to read it here.');
+});
+
+test('timeline: when the first load is ignored, the next visit loads again', async t => {
+  const { page } = await unlocked(t);
+  await page.hold('/api/timeline', 'ignored', { ok: false, code: 'replaced' });
+  await page.js("document.querySelector('[data-go=timeline]').click()");
+  await page.waits('ignored');
+  await page.release('ignored');
+  await page.go('search');
+  await page.go('timeline');
+  assert.equal((await page.titles()).length, 50);
+});
+
+test('timeline: a late answer of another filter leaves the buttons alone, and no page comes twice', async t => {
+  const { page } = await unlocked(t);
+  const ids = () => page.js("[...document.querySelectorAll('#timeline-days .entry')].map(entry => entry.dataset.item)");
+  await page.go('timeline');
+  await page.hold('/api/timeline', 'old');
+  await page.click('#timeline-more');
+  await page.waits('old');
+  await page.only('Mail');
+  await page.hold('/api/timeline', 'more');
+  await page.click('#timeline-more');
+  await page.waits('more');
+  await page.release('old');
+  assert.deepEqual(await page.js("[document.getElementById('timeline-more').disabled, document.getElementById('timeline-more').textContent]"),
+    [true, 'Loading...'], 'the button still belongs to the running request');
+  await page.click('#timeline-more');
+  await sleep(1500);
+  await page.release('more');
+  const shown = await ids();
+  assert.ok(shown.length > 50);
+  assert.equal(new Set(shown).size, shown.length, 'no item twice');
+});
+
+test('import status: one question at a time, and its answers stay in order', async t => {
+  const { page } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  await page.js(() => {
+    window.states = [];
+    new MutationObserver(() => window.states.push(document.getElementById('import-state').textContent))
+      .observe(document.getElementById('import-state'), { childList: true });
+  });
+  await page.hold('/api/import/status', 'slow');
+  await page.waits('slow');
+  await sleep(2500);
+  assert.equal(await page.asked('/api/import/status'), 1, 'no second question before the answer');
+  await page.click('#import-cancel');
+  await sleep(1500);
+  await page.release('slow');
+  await page.until("document.getElementById('import-state').textContent === 'Import cancelled'", 'the cancelled import');
+  await sleep(1500);
+  const states = await page.js('window.states');
+  assert.equal(states.indexOf('Import cancelled'), states.length - 1, 'nothing older after it');
+});
+
+test('import status: when there is no import any more, the questions stop', async t => {
+  const { page } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  await page.hold('/api/import/status', 'none', { ok: true, job: null });
+  await page.waits('none');
+  await page.release('none');
+  const asked = await page.asked('/api/import/status');
+  await sleep(2500);
+  assert.equal(await page.asked('/api/import/status'), asked, 'the questions stopped');
+  assert.equal(await page.shows('#import-result'), false);
+});
+
+/** Choose a preset at a given time; what the page asks the search for then. */
+async function choosing(t) {
+  const { page } = await unlocked(t);
+  await page.search('kitchen');
+  await page.hold('/none', 'none');
+  const choose = async (preset, now) => {
+    await page.js((preset, now) => {
+      const Real = window.RealDate ??= window.Date;
+      window.Date = now ? class extends Real {
+        constructor(...parts) { super(...(parts.length ? parts : [now])); }
+        static now() { return Real.parse(now); }
+      } : Real;
+      const select = document.querySelector('.tools select');
+      select.value = preset;
+      select.dispatchEvent(new Event('change'));
+    }, preset, now);
+    await sleep(100);
+    await page.searched();
+    const { from, until: end } = await page.lastSent('/api/search');
+    return [from, end];
+  };
+  return { page, choose };
+}
+
+test('dates: the past days are calendar days that end today', async t => {
+  const { choose } = await choosing(t);
+  // Half an hour after midnight on March 20. The 30 days hold the change to daylight saving time on March 8.
+  assert.deepEqual(await choose('30', '2026-03-20T05:30:00.000Z'), ['2026-02-19T06:00:00.000Z', '2026-03-21T05:00:00.000Z']);
+  assert.deepEqual(await choose('365', '2026-11-11T05:30:00.000Z'), ['2025-11-11T06:00:00.000Z', '2026-11-11T06:00:00.000Z']);
+});
+
+test('dates: "Choose dates..." without days searches again without the old limit', async t => {
+  const { page, choose } = await choosing(t);
+  await choose('30');
+  const searches = await page.asked('/api/search');
+  assert.deepEqual(await choose('own'), [undefined, undefined], 'the old limit is gone');
+  assert.equal(await page.asked('/api/search'), searches + 1);
+});
+
+test('dates: a year over 9999 gives a sentence', async t => {
+  const { page } = await unlocked(t);
+  await page.search('kitchen');
+  await page.days('12026-01-01', '');
+  assert.match(await page.text('#search-results'), /Use a year up to 9999\./u);
+  await page.days('', '9999-12-31');
+  assert.ok((await page.titles()).length > 5);
+  assertQuiet(page);
+});

@@ -16,7 +16,8 @@ if (process.env.FAKE_CLI_PID_FILE) writeFileSync(process.env.FAKE_CLI_PID_FILE, 
 if (mode === 'sleep') {
   const ms = Number(process.env.FAKE_CLI_MS ?? '5000');
   setTimeout(() => {
-    process.stdout.write(JSON.stringify({ ok: true, slept: ms }) + '\n');
+    // Also what the server expects from `profile list`, `init` and `vault rekey`.
+    process.stdout.write(JSON.stringify({ ok: true, slept: ms, profiles: [], recoveryKey: 'TEST-ONLY' }) + '\n');
     process.exit(0);
   }, ms);
 } else if (mode === 'tree') {

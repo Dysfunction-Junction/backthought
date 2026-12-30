@@ -123,7 +123,18 @@ export function createSearchBox({ onSearch }) {
   return { element, words: () => input.value.trim(), focus: () => input.focus(), clear: () => { input.value = ''; } };
 }
 
-const DAY_MS = 86400000;
+/** The last `count` days, today included. They are calendar days, so a day of 23 or 25 hours counts as one. */
+function pastDays(count) {
+  const today = new Date();
+  return { first: localDay(new Date(today.getFullYear(), today.getMonth(), today.getDate() - count + 1)), last: localDay(today) };
+}
+
+/** What is wrong with the chosen days, as a sentence, or undefined. A date field also takes years after 9999. */
+export function dayProblem({ first, last }) {
+  if ([first, last].some(day => day && !/^\d{4}-/u.test(day))) return 'Use a year up to 9999.';
+  return first && last && first > last ? 'The first day is after the last day.' : undefined;
+}
+
 /** The date range. `value()`: the first and last day (`YYYY-MM-DD`), each optional. */
 export function createDateRange({ onChange }) {
   const preset = el('select', { 'aria-label': 'Dates' },
@@ -137,14 +148,27 @@ export function createDateRange({ onChange }) {
   preset.addEventListener('change', () => {
     own.hidden = preset.value !== 'own';
     if (preset.value === 'own') first.focus();
-    if (preset.value !== 'own' || first.value || last.value) onChange();
+    changed();
   });
-  for (const input of [first, last]) input.addEventListener('change', onChange);
+  for (const input of [first, last]) input.addEventListener('change', () => changed());
   const value = () => {
     if (preset.value === 'own') return { ...(first.value ? { first: first.value } : {}), ...(last.value ? { last: last.value } : {}) };
-    return preset.value ? { first: localDay(new Date(Date.now() - Number(preset.value) * DAY_MS)) } : {};
+    return preset.value ? pastDays(Number(preset.value)) : {};
   };
-  return { select: preset, own, value, clear: () => { preset.value = ''; first.value = last.value = ''; own.hidden = true; } };
+  let before = '';
+  /** Report only a real change of the range: a search unlocks the vault each time. */
+  function changed() {
+    const now = JSON.stringify(value());
+    if (now === before) return;
+    before = now;
+    onChange();
+  }
+  before = JSON.stringify(value());
+  return { select: preset, own, value, clear: () => {
+    preset.value = first.value = last.value = '';
+    own.hidden = true;
+    before = JSON.stringify(value());
+  } };
 }
 
 /**
@@ -158,7 +182,7 @@ export function dayRange({ first, last }) {
     local.setFullYear(year, month - 1, date + days); // calendar days, so a 23 or 25 hour day is right too
     return local.toISOString();
   };
-  return { ...(first ? { from: midnight(first, 0) } : {}), ...(last ? { until: midnight(last, 1) } : {}) };
+  return { ...(first ? { from: midnight(first, 0) } : {}), ...(last && last < '9999-12-31' ? { until: midnight(last, 1) } : {}) };
 }
 
 /** A group of buttons with one pressed: the order switch and "Show only". */
