@@ -971,8 +971,15 @@ cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, se
   and publishes its own addon binaries in CI and does not depend on upstream release timing.
 - Free integrity measures are used from the first release: build provenance attestations
   for release assets and npm provenance for the package.
-- Windows: zip plus `install.ps1` that verifies SHA-256 and installs per-user; a WinGet
-  manifest pointing at the release asset. No MSIX in v1, because MSIX requires a signed package.
+- Windows: per-user Inno Setup wizard (`BackThought-<ver>-win32-x64-setup.exe`, `D-27`)
+  built in CI from the already-scanned directory bundle, plus portable zip and `install.ps1`
+  that verifies SHA-256 and installs per-user. The two share no files: the wizard installs
+  into `%LOCALAPPDATA%\Programs\BackThoughtApp` (or a new or empty folder the user picks) and
+  adds `<install folder>\bin` to the user `PATH`, and `install.ps1` keeps
+  `%LOCALAPPDATA%\Programs\BackThought`. The wizard refuses downgrades and folders or files it
+  does not own before it writes anything, and leaves a shortcut that it did not create alone
+  (`A-68`). WinGet packaging follows after the first
+  wizard release and code signing. No MSIX in v1, because MSIX requires a signed package.
 - Linux: tarball plus `install.sh` into the user's home; `.deb` later. glibc-based
   distributions only in v1. The installer checks the platform, architecture and C library
   and stops with a clear message on anything untested.

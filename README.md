@@ -1,6 +1,6 @@
 # BackThought
 
-> Status: **v0.1.0** (public release, `Dysfunction-Junction/backthought`). Formerly working name "Foundry" (`D-26`).
+> Status: **v0.1.1** (public release, `Dysfunction-Junction/backthought`). Formerly working name "Foundry" (`D-26`).
 
 BackThought is an offline personal databank that runs on a computer you own. You point it at
 your data exports (starting with Google Takeout), it encrypts everything into an append-only,
@@ -34,15 +34,17 @@ nothing stays running in the background.
 
 ## Tested platforms (v1)
 
-- **Windows 10/11 (x64 only):** Per-user zip bundle + local `install.ps1` (PowerShell 5.1+,
-  no administrator rights). Windows on ARM64 is refused. WinGet is deferred from v1 because
-  `winget validate` rejects `.cmd` nested portable launchers and BackThought does not ship an
-  unsigned wrapper `.exe`.
+- **Windows 10/11 (x64 only):** Double-clickable per-user installation wizard
+  (`BackThought-<version>-win32-x64-setup.exe`, no administrator rights, desktop icon and Start Menu shortcut,
+  clean Windows Settings -> Apps uninstall that never deletes your vault), plus optional
+  portable zip bundle + local `install.ps1` (PowerShell 5.1+). The two use separate folders
+  and can be installed side by side. Windows on ARM64 is refused.
+  WinGet packaging follows after the first wizard release and code signing.
 - **Linux (x86_64, glibc 2.35+):** Per-user `.tar.gz` bundle + local `install.sh` (non-root).
   musl and older glibc are refused.
 - **macOS:** Deferred.
 
-> **Windows 11 Smart App Control: untested and not supported in unsigned v0.1.0 (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.
+> **Windows 11 Smart App Control: untested and not supported in unsigned builds (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.
 
 | Tier | Machine | What runs |
 |---|---|---|
@@ -52,12 +54,13 @@ nothing stays running in the background.
 
 ## Install and verify
 
-BackThought installers **never download files from the internet**. Download the archive, matching
-installer script, and `SHA256SUMS` from the [GitHub Releases page](https://github.com/Dysfunction-Junction/backthought/releases) into the same folder, verify the
-checksum and build provenance (`gh attestation verify`), and run the local installer:
+BackThought installers **never download files from the internet**. Download the files for your
+platform and `SHA256SUMS` from the [GitHub Releases page](https://github.com/Dysfunction-Junction/backthought/releases) into the same folder,
+verify the checksum and build provenance (`gh attestation verify`), and only then install:
 
-- **Windows:** `powershell -ExecutionPolicy Bypass -File .\install.ps1`
-- **Linux:** `sh ./install.sh`
+- **Windows (recommended):** `BackThought-<version>-win32-x64-setup.exe`. Double-click it (unsigned builds show SmartScreen: "More info" -> "Run anyway").
+- **Windows (portable / CLI fallback):** `backthought-<version>-win32-x64.zip` and `install.ps1`. Run `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+- **Linux:** `backthought-<version>-linux-x64.tar.gz` and `install.sh`. Run `sh ./install.sh`.
 
 See **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** for full install, verification, upgrade,
 uninstall, and troubleshooting steps.

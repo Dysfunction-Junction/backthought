@@ -334,27 +334,41 @@ function isSameOrInside(parent: string, candidate: string): boolean {
   return true;
 }
 
-/** A-66 §4: known per-user Foundry install roots (plus active bundle root when running bundled). */
-function foundryInstallRoots(env: Record<string, string | undefined> = process.env): string[] {
+const SEMVER = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/u;
+
+/** A-66 §4, A-68: known per-user install roots (plus the active bundle root when running bundled). */
+export function foundryInstallRoots(
+  env: Record<string, string | undefined> = process.env,
+  execPath: string = process.execPath,
+  exists: (path: string) => boolean = existsSync,
+): string[] {
   const roots: string[] = [];
   if (process.platform === 'win32') {
     const localAppData = env.LOCALAPPDATA && isAbsolute(env.LOCALAPPDATA)
       ? env.LOCALAPPDATA
       : join(homedir(), 'AppData', 'Local');
-    roots.push(join(localAppData, 'Programs', 'BackThought'));
+    // install.ps1, then the setup wizard.
+    roots.push(join(localAppData, 'Programs', 'BackThought'), join(localAppData, 'Programs', 'BackThoughtApp'));
   } else {
     const xdgData = env.XDG_DATA_HOME && env.XDG_DATA_HOME.startsWith('/')
       ? env.XDG_DATA_HOME
       : join(homedir(), '.local', 'share');
     roots.push(join(xdgData, 'backthought-app'));
   }
-  // If running from a bundled runtime `<installRoot>/versions/<ver>/runtime/node[.exe]`, also guard that root.
-  const runtimeDir = dirname(resolve(process.execPath));
+  // If running from a bundled runtime `<installRoot>/runtime/node[.exe]` or `<installRoot>/versions/<ver>/runtime/node[.exe]`, guard that root.
+  const runtimeDir = dirname(resolve(execPath));
   if (basename(runtimeDir).toLowerCase() === 'runtime') {
-    const versionDir = dirname(runtimeDir);
-    const versionsDir = dirname(versionDir);
-    if (basename(versionsDir).toLowerCase() === 'versions') {
-      roots.push(dirname(versionsDir));
+    const bundleDir = dirname(runtimeDir);
+    const versionsDir = dirname(bundleDir);
+    // The program itself proves a BackThought bundle, also when the bundle is damaged.
+    if (exists(join(bundleDir, 'app', 'bin', 'backthought.mjs'))) {
+      const candidates = [bundleDir];
+      // Only a real version folder: `versions\BackThought` does not protect the folder above `versions`.
+      if (basename(versionsDir).toLowerCase() === 'versions' && SEMVER.test(basename(bundleDir))) {
+        candidates.push(dirname(versionsDir));
+      }
+      // Never a whole drive: then no vault could be made on it.
+      roots.push(...candidates.filter(dir => dirname(dir) !== dir));
     }
   }
   return roots;

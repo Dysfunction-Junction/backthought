@@ -32,6 +32,9 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Compute and validate bundle version
         id: ver
         shell: bash
@@ -45,9 +48,20 @@ jobs:
           case "$ver" in
             ''|*[!0-9A-Za-z.-]*) echo "Invalid version: $ver" >&2; exit 1 ;;
           esac
-          if ! printf '%s' "$ver" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$'; then
+          # The same grammar as SEMVER_RE in packaging/windows/build-installer.mjs.
+          num='(0|[1-9][0-9]*)'
+          id="($num|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          if ! printf '%s' "$ver" | grep -Eq "^$num\.$num\.$num(-$id(\.$id)*)?\$"; then
             echo "Version is not strict SemVer: $ver" >&2
             exit 1
+          fi
+          # `backthought --version` prints the version of packages/cli/package.json.
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            cli="$(jq -er .version packages/cli/package.json)"
+            if [ "$ver" != "$cli" ]; then
+              echo "Tag version $ver differs from packages/cli/package.json ($cli)" >&2
+              exit 1
+            fi
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: $ver"
@@ -181,8 +195,89 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  test:
+  win-installer:
     needs: [meta, scan]
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets-scanned
+          path: assets
+      - name: Verify SHA256SUMS before building Windows setup wizard
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd assets && sha256sum -c SHA256SUMS)
+          cp assets/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS.scanned"
+      - name: Install pinned Inno Setup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pin = Get-Content -LiteralPath 'packaging/windows/inno-pin.json' -Raw | ConvertFrom-Json
+          $installerPath = Join-Path $env:RUNNER_TEMP $pin.filename
+          Invoke-WebRequest -Uri $pin.url -OutFile $installerPath -UseBasicParsing
+          $actual = (Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $pin.sha256.ToLowerInvariant()) {
+            throw "Inno Setup SHA-256 mismatch: expected $($pin.sha256), got $actual"
+          }
+          $innoDir = Join-Path $env:RUNNER_TEMP 'inno'
+          $proc = Start-Process -FilePath $installerPath -ArgumentList @(
+            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$innoDir"
+          ) -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Inno Setup installation failed with exit code $($proc.ExitCode)"
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $innoDir 'ISCC.exe'))) {
+            throw "ISCC.exe not found under $innoDir"
+          }
+      - name: Build Windows installation wizard (.exe) from scanned bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = Join-Path $env:RUNNER_TEMP 'inno\ISCC.exe'
+          node packaging/windows/build-installer.mjs `
+            --zip "assets/backthought-$env:RELEASE_VERSION-win32-x64.zip" `
+            --version $env:RELEASE_VERSION `
+            --out-dir assets `
+            --iscc $iscc
+      # The scanned files keep their original checksums: only the new setup exe gets a new line.
+      - name: Re-verify scanned files and append the setup exe checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="BackThought-${RELEASE_VERSION}-win32-x64-setup.exe"
+          cmp assets/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS.scanned"
+          (cd assets && sha256sum -c SHA256SUMS)
+          hash="$(sha256sum "assets/$exe" | cut -c1-64)"
+          printf '%s  %s\n' "$hash" "$exe" >> assets/SHA256SUMS
+          (cd assets && sha256sum -c SHA256SUMS)
+          test "$(ls assets | wc -l)" -eq "$(( $(wc -l < assets/SHA256SUMS) + 1 ))"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-final
+          path: assets/*
+          if-no-files-found: error
+          retention-days: 7
+      # Needs Inno Setup for its 0.0.1 fixture, which is built outside assets and never uploaded.
+      - name: Test setup wizard upgrades, refusals, coexistence and PATH ownership
+        shell: pwsh
+        run: |
+          $iscc = Join-Path $env:RUNNER_TEMP 'inno\ISCC.exe'
+          node packaging/windows/test-windows-wizard-upgrade.mjs --assets-dir assets --version $env:RELEASE_VERSION --iscc $iscc
+
+  test:
+    needs: [meta, win-installer]
     strategy:
       fail-fast: false
       matrix:
@@ -206,7 +301,7 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-assets-scanned
+          name: release-assets-final
           path: assets
       - name: Verify SHA256SUMS before testing exact uploaded bytes
         shell: bash
@@ -227,15 +322,20 @@ jobs:
           sudo -u foundrytest env -i HOME="$test_home" PATH=/usr/local/bin:/usr/bin:/bin \
             "$node_bin" "$work/packaging/bundle/test-bundle-install.mjs" \
             --assets-dir "$work/assets" --version "$RELEASE_VERSION"
-      - name: Test Windows installer (exact uploaded bytes)
+      - name: Test Windows portable installer (exact uploaded bytes)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           node packaging/bundle/test-bundle-install.mjs --assets-dir assets --version $env:RELEASE_VERSION
+      - name: Test Windows setup wizard (.exe, exact uploaded bytes)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node packaging/windows/test-windows-wizard.mjs --assets-dir assets --version $env:RELEASE_VERSION
 
   attest:
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [scan, test]
+    needs: [win-installer, test]
     runs-on: ubuntu-22.04
     permissions:
       contents: read
@@ -244,7 +344,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-assets-scanned
+          name: release-assets-final
           path: assets
       - name: Verify SHA256SUMS before attesting
         shell: bash
@@ -264,7 +364,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [meta, scan, test, attest]
+    needs: [meta, win-installer, test, attest]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -274,7 +374,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-assets-scanned
+          name: release-assets-final
           path: assets
       - name: Verify SHA256SUMS before publishing release
         shell: bash
@@ -283,34 +383,71 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The identifier scan would take the example address in the notes for a real one.
+          at='@'
           cat > release-notes.md <<EOF
           # BackThought ${GITHUB_REF_NAME}
 
           Offline personal databank: encrypted append-only vault, local full-text search, guided Google Takeout import, and tamper-evident offline second copies.
 
-          > **Windows 11 Smart App Control: untested and not supported in unsigned v0.1.0 (\`D-25\`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (\`O-2\`) moves to the first SignPath-signed build after public release.
+          > **Windows 11 Smart App Control: untested and not supported in unsigned builds (\`D-25\`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (\`O-2\`) moves to the first SignPath-signed build after public release.
 
-          ## Verify before installing
+          ## 1. Download and verify
 
-          BackThought installers **never download files from the internet**. Put the archive, matching installer script, and \`SHA256SUMS\` in the same folder and verify both checksum and build provenance:
+          BackThought installers **never download files from the internet**. Download the files for your platform and \`SHA256SUMS\` into the same folder:
 
-          \`\`\`sh
-          gh attestation verify backthought-${RELEASE_VERSION}-win32-x64.zip -R ${GITHUB_REPOSITORY}
-          gh attestation verify backthought-${RELEASE_VERSION}-linux-x64.tar.gz -R ${GITHUB_REPOSITORY}
+          - **Windows, setup wizard (recommended):** \`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`
+          - **Windows, portable:** \`backthought-${RELEASE_VERSION}-win32-x64.zip\` and \`install.ps1\`
+          - **Linux:** \`backthought-${RELEASE_VERSION}-linux-x64.tar.gz\` and \`install.sh\`
+
+          Before you run anything, check the files of your install method. The first commands print checksums, which must equal the lines in \`SHA256SUMS\` below (upper or lower case does not matter). The \`gh attestation verify\` commands prove that this repository built the files.
+
+          **Windows, setup wizard** (PowerShell):
+
+          \`\`\`powershell
+          Get-FileHash -Algorithm SHA256 .\BackThought-${RELEASE_VERSION}-win32-x64-setup.exe
+          gh attestation verify BackThought-${RELEASE_VERSION}-win32-x64-setup.exe -R ${GITHUB_REPOSITORY}
           \`\`\`
 
-          - **Windows (x64, per-user, no admin):** \`powershell -ExecutionPolicy Bypass -File .\install.ps1\`
-          - **Linux (x86_64, glibc 2.35+, non-root):** \`sh ./install.sh\`
-          - **SHA256SUMS:**
+          **Windows, portable** (PowerShell):
+
+          \`\`\`powershell
+          Get-FileHash -Algorithm SHA256 .\backthought-${RELEASE_VERSION}-win32-x64.zip, .\install.ps1
+          gh attestation verify backthought-${RELEASE_VERSION}-win32-x64.zip -R ${GITHUB_REPOSITORY}
+          gh attestation verify install.ps1 -R ${GITHUB_REPOSITORY}
+          \`\`\`
+
+          **Linux:**
+
+          \`\`\`sh
+          sha256sum backthought-${RELEASE_VERSION}-linux-x64.tar.gz install.sh
+          gh attestation verify backthought-${RELEASE_VERSION}-linux-x64.tar.gz -R ${GITHUB_REPOSITORY}
+          gh attestation verify install.sh -R ${GITHUB_REPOSITORY}
+          \`\`\`
+
+          \`SHA256SUMS\`:
+
           \`\`\`text
           $(cat assets/SHA256SUMS)
           \`\`\`
+
+          ## 2. Install
+
+          - **Windows, setup wizard (x64, recommended):** double-click \`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`. It installs per-user without an admin prompt, adds a **BackThought** icon to the desktop (optional) and the Start Menu, and uninstalls from Windows Settings -> Apps without deleting your vault. Until SignPath Foundation code signing is active, Windows SmartScreen shows an "Unknown publisher" prompt ("More info" -> "Run anyway").
+          - **Windows, portable (x64, per-user, no admin):** with the zip and \`install.ps1\` in the same folder, run \`powershell -ExecutionPolicy Bypass -File .\install.ps1\`
+          - **Linux (x86_64, glibc 2.35+, non-root):** with the tar.gz and \`install.sh\` in the same folder, run \`sh ./install.sh\`
+
+          ## Known limits in this version
+
+          - BackThought has no screen for browsing your data yet. The icon opens setup and import. You search by typing \`backthought search <word>\` in a terminal.
+          - Search results show the day you imported an item, not the item's own date. \`--from\` and \`--until\` also filter by the import day.
+          - A search with an apostrophe or an email address (for example \`don't\` or \`a${at}b.com\`) stops with an internal error. This is also in v0.1.0.
 
           ## Documentation
 
           - [LIMITS.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/LIMITS.md) — erasure limits, chain tamper-evidence, threat model, and signing status
           - [USER_GUIDE.md](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/USER_GUIDE.md) — install, setup wizard, search, second copy, restore, and erasure
-          - [V1_MEASURES.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/V1_MEASURES.md) — measured v0.1.0 performance, memory, offline, restore, and identifier-scan results
+          - [V1_MEASURES.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/V1_MEASURES.md) — measured performance, memory, offline, restore, and identifier-scan results
           EOF
           gh release create "${GITHUB_REF_NAME}" assets/* \
             --repo "${GITHUB_REPOSITORY}" \

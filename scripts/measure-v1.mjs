@@ -1,15 +1,18 @@
 // V1 success-measure harness (A-67 §3, PRODUCT_SPEC.md §11, ARCHITECTURE.md §9).
 // Runs against the INSTALLED release bundle, emits structured JSON, and renders docs/V1_MEASURES.md.
+// On Windows, install.ps1 changes the real user PATH during the run. The script restores it and checks the result.
 // Usage:
 //   node scripts/measure-v1.mjs --assets-dir <dir> --version <ver> [--runs 3] [--takeout-mib 1024]
 //     [--out-json <path>] [--out-md <path>] [--run-link <url>] [--hardware-label <label>]
+//     [--commit <sha>] [--expected-assets <a,b,...>] [--allow-user-path-changes]
+//   node scripts/measure-v1.mjs --self-test
 //   node scripts/measure-v1.mjs --render-only --in-json <path> --out-md <path>
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { cpus, tmpdir, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -22,6 +25,7 @@ import {
   writeSyntheticLargeMboxZip,
   writeZipArchive,
 } from 'importers/fixtures';
+import { powershellExe, readRawPath, windowsPowerShellEnv, writeRawUserPath } from '../packaging/windows/user-path.mjs';
 import { scanReleaseAssets } from './check-archive-identifiers.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,6 +42,9 @@ function parseArgs(argv) {
     runLink: 'local measurement run',
     hardwareLabel: '',
     expectedAssets: '',
+    commit: '',
+    allowUserPathChanges: false,
+    selfTest: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -59,6 +66,11 @@ function parseArgs(argv) {
     else if (a === '--run-link') opts.runLink = argv[++i];
     else if (a === '--hardware-label') opts.hardwareLabel = argv[++i];
     else if (a === '--expected-assets') opts.expectedAssets = argv[++i];
+    else if (a === '--commit') {
+      opts.commit = argv[++i] ?? '';
+      assert(/^[0-9a-f]{40}$/u.test(opts.commit), `--commit must be a full 40-character commit SHA: ${opts.commit}`);
+    } else if (a === '--allow-user-path-changes') opts.allowUserPathChanges = true;
+    else if (a === '--self-test') opts.selfTest = true;
     else if (a === '--render-only') opts.renderOnly = true;
     else throw new Error(`Unknown argument: ${a}`);
   }
@@ -82,71 +94,87 @@ function machineDescription(customLabel) {
   return customLabel ? `${customLabel} (${base})` : `Developer / CI host hardware, NOT a 4 GiB Tier 0 reference PC (${base})`;
 }
 
-function readWinUserPath() {
-  const sysRoot = process.env.SystemRoot || process.env.WINDIR;
-  const ps = join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    '$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $false)',
-    'try {',
-    '  $names = @($k.GetValueNames())',
-    '  $exists = $names -contains "Path"',
-    '  $kind = if ($exists) { $k.GetValueKind("Path").ToString() } else { "ExpandString" }',
-    '  $val = if ($exists) { [string]$k.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { "" }',
-    '  ConvertTo-Json -Compress @{ exists = $exists; kind = $kind; value = $val }',
-    '} finally { $k.Dispose() }',
-  ].join('; ');
-  return JSON.parse(execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true }).trim());
+/** Puts the user PATH back and proves it: value and registry type must equal the snapshot. */
+function restoreWinUserPath(snapshot) {
+  const found = readRawPath();
+  const changed = found.kind !== snapshot.kind || found.base64 !== snapshot.base64;
+  // The CI trial looks for this line.
+  console.error(changed ? 'User PATH: changed during the measurement, restoring it.' : 'User PATH: not changed during the measurement.');
+  writeRawUserPath(snapshot);
+  assert.deepEqual(readRawPath(), snapshot, 'The user PATH was NOT restored to its value from before the measurement');
 }
 
-function writeWinUserPath(snapshot) {
-  const sysRoot = process.env.SystemRoot || process.env.WINDIR;
-  const ps = join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)',
-    'try {',
-    '  if ($env:FOUNDRY_MEASURE_EXISTS -eq "0") { $k.DeleteValue("Path", $false) }',
-    '  else {',
-    '    $rk = [Microsoft.Win32.RegistryValueKind]::Parse([Microsoft.Win32.RegistryValueKind], $env:FOUNDRY_MEASURE_KIND)',
-    '    $k.SetValue("Path", $env:FOUNDRY_MEASURE_PATH, $rk)',
-    '  }',
-    '} finally { $k.Dispose() }',
-  ].join('; ');
-  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    env: {
-      ...process.env,
-      FOUNDRY_MEASURE_EXISTS: snapshot.exists ? '1' : '0',
-      FOUNDRY_MEASURE_KIND: snapshot.kind || 'ExpandString',
-      FOUNDRY_MEASURE_PATH: snapshot.value ?? '',
-    },
-    windowsHide: true,
+/** Runs every cleanup step, also after a failure. The first error is the one that is thrown; cleanup errors are always printed. */
+async function withCleanup(body, cleanupSteps) {
+  const errors = [];
+  try {
+    await body();
+  } catch (error) {
+    errors.push(error);
+  }
+  for (const [label, step] of cleanupSteps) {
+    try {
+      step();
+    } catch (error) {
+      console.error(`CLEANUP FAILED (${label}): ${error?.stack ?? error}`);
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw errors[0];
+}
+
+function killProcessTree(pid) {
+  if (IS_WIN) {
+    spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'], {
+      stdio: 'ignore', windowsHide: true,
+    });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+
+/** Like spawnSync, but a timeout stops the whole process tree (spawnSync only stops the direct child) and throws. */
+async function runProcess(file, args, { env, input, timeoutMs = 1_200_000, windowsVerbatimArguments = false }) {
+  // On Linux the child leads its own process group, so the group can be stopped as one.
+  const child = spawn(file, args, { env, windowsHide: true, windowsVerbatimArguments, detached: !IS_WIN });
+  const stdout = [];
+  const stderr = [];
+  child.stdout.on('data', chunk => stdout.push(chunk));
+  child.stderr.on('data', chunk => stderr.push(chunk));
+  child.stdin.on('error', () => {}); // The child may exit without reading its input; its exit code tells the story.
+  child.stdin.end(input ?? '');
+  let timedOut = false;
+  const status = await new Promise((resolvePromise, reject) => {
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid);
+      // Do not wait forever for output pipes that a stray process might still hold.
+      setTimeout(() => resolvePromise(null), 10_000).unref();
+    }, timeoutMs);
+    child.once('error', (error) => { clearTimeout(timer); reject(error); });
+    child.once('close', (code) => { clearTimeout(timer); resolvePromise(code); });
+  });
+  if (timedOut) throw new Error(`Timed out after ${timeoutMs / 1000}s, process tree stopped: ${file} ${args.join(' ')}`);
+  return { status, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') };
+}
+
+async function runInstalled(launcher, args, env, stdinText, timeoutMs = 1_200_000) {
+  if (!IS_WIN) return await runProcess(launcher, args, { env, input: stdinText, timeoutMs });
+  const cmdExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
+  const quoted = [launcher, ...args].map(a => `"${a}"`).join(' ');
+  return await runProcess(cmdExe, ['/d', '/s', '/c', `"${quoted}"`], {
+    env, input: stdinText, timeoutMs, windowsVerbatimArguments: true,
   });
 }
 
-function runInstalled(launcher, args, env, stdinText, timeoutMs = 1_200_000) {
-  const t0 = performance.now();
-  let res;
-  if (IS_WIN) {
-    const cmdExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-    const quoted = [launcher, ...args].map(a => `"${a}"`).join(' ');
-    res = spawnSync(cmdExe, ['/d', '/s', '/c', `"${quoted}"`], {
-      env, input: stdinText, encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: timeoutMs,
-    });
-  } else {
-    res = spawnSync(launcher, args, { env, input: stdinText, encoding: 'utf8', timeout: timeoutMs });
-  }
-  const wallMs = Math.round(performance.now() - t0);
-  return { ...res, wallMs };
-}
-
 /** Measure OS peak memory (PeakWorkingSet64 on Windows via Job/Process, /usr/bin/time -v on Linux) of bundled runtime + app entry. */
-function measureBundledPeakMiB(nodeBin, appEntry, args, env, stdinText, timeoutMs = 1_200_000) {
+async function measureBundledPeakMiB(nodeBin, appEntry, args, env, stdinText, timeoutMs = 1_200_000) {
   const t0 = performance.now();
   if (IS_WIN) {
-    const sysRoot = process.env.SystemRoot || process.env.WINDIR;
-    const ps = join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const work = mkdtempSync(join(tmpdir(), 'foundry-peak-win-'));
     try {
       const stdinFile = join(work, 'in.txt');
@@ -183,7 +211,7 @@ function measureBundledPeakMiB(nodeBin, appEntry, args, env, stdinText, timeoutM
         'Write-Output ("EXIT=" + $p.ExitCode + " PEAK=" + $peak)',
       ].join('\n');
       const fullArgs = [appEntry, ...args];
-      const run = spawnSync(ps, ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      const run = await runProcess(powershellExe, ['-NoProfile', '-NonInteractive', '-Command', psScript], {
         env: {
           ...env,
           FOUNDRY_M_NODE: nodeBin,
@@ -192,9 +220,7 @@ function measureBundledPeakMiB(nodeBin, appEntry, args, env, stdinText, timeoutM
           FOUNDRY_M_OUT: stdoutFile,
           FOUNDRY_M_ERR: stderrFile,
         },
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: timeoutMs,
+        timeoutMs,
       });
       assert.equal(run.status, 0, `Windows peak wrapper failed: ${run.stderr}`);
       const m = /EXIT=(-?\d+)\s+PEAK=(\d+)/u.exec(run.stdout);
@@ -213,8 +239,8 @@ function measureBundledPeakMiB(nodeBin, appEntry, args, env, stdinText, timeoutM
     }
   }
   const timeBin = existsSync('/usr/bin/time') ? '/usr/bin/time' : 'time';
-  const res = spawnSync(timeBin, ['-v', nodeBin, appEntry, ...args], {
-    env: { ...env, LC_ALL: 'C', LANG: 'C' }, input: stdinText, encoding: 'utf8', timeout: timeoutMs,
+  const res = await runProcess(timeBin, ['-v', nodeBin, appEntry, ...args], {
+    env: { ...env, LC_ALL: 'C', LANG: 'C' }, input: stdinText, timeoutMs,
   });
   const m = /Maximum resident set size \(kbytes\):\s*(\d+)/u.exec(res.stderr ?? '');
   assert(m, `Could not parse /usr/bin/time -v output: ${res.stderr}`);
@@ -229,22 +255,20 @@ function measureBundledPeakMiB(nodeBin, appEntry, args, env, stdinText, timeoutM
 
 function snapshotPersistence(installRoot) {
   if (IS_WIN) {
-    const sysRoot = process.env.SystemRoot || process.env.WINDIR;
-    const ps = join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const script = [
       '$ErrorActionPreference = "Stop"',
       '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
       '$root = $env:FOUNDRY_M_ROOT.ToLowerInvariant()',
       '$procs = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($root) } | Select-Object -ExpandProperty ProcessId)',
       '$runKey = Get-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" -ErrorAction SilentlyContinue',
-      '$runEntries = if ($runKey) { @($runKey.PSObject.Properties | Where-Object { $_.Name -notlike "PS*" } | ForEach-Object { "$($_.Name)=$($_.Value)" } | Sort-Object) } else { @() }',
+      '$runEntries = @(if ($runKey) { $runKey.PSObject.Properties | Where-Object { $_.Name -notlike "PS*" } | ForEach-Object { "$($_.Name)=$($_.Value)" } | Sort-Object })',
       '$rawTasks = @(schtasks.exe /Query /FO CSV /NH)',
       'if ($LASTEXITCODE -ne 0) { throw "schtasks query failed" }',
       '$tasks = @($rawTasks | ConvertFrom-Csv -Header Name,NextRun,Status | Select-Object -ExpandProperty Name | Sort-Object -Unique)',
       'ConvertTo-Json -Compress @{ procs = $procs; run = $runEntries; tasks = $tasks }',
-    ].join('; ');
-    const out = execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', script], {
-      env: { ...process.env, FOUNDRY_M_ROOT: installRoot },
+    ].join('\n');
+    const out = execFileSync(powershellExe, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: windowsPowerShellEnv({ FOUNDRY_M_ROOT: installRoot }),
       encoding: 'utf8',
       windowsHide: true,
     });
@@ -300,7 +324,7 @@ function renderMarkdown(report) {
   const lines = [];
   lines.push('# BackThought v1 Success Measures');
   lines.push('');
-  lines.push('> Status: **v0.1.0 public release measurement record (`Dysfunction-Junction/backthought`).** Generated by `scripts/measure-v1.mjs` against the attested public release bundle. Do **not** ship this file inside release bundles (circular artifact hash).');
+  lines.push(`> Status: **v${report.version} public release measurement record (\`Dysfunction-Junction/backthought\`).** Generated by \`scripts/measure-v1.mjs\` against the attested public release bundle. Do **not** ship this file inside release bundles (circular artifact hash).`);
   lines.push('');
   lines.push('## Run Metadata');
   lines.push('');
@@ -337,15 +361,15 @@ function renderMarkdown(report) {
   lines.push('');
   lines.push('## Disclosures & Deferred Items');
   lines.push('');
-  lines.push('> **Windows 11 Smart App Control: untested and not supported in unsigned v0.1.0 (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.');
+  lines.push('> **Windows 11 Smart App Control: untested and not supported in unsigned builds (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.');
   lines.push('');
   lines.push('| Item | Status | Notes |');
   lines.push('|---|---|---|');
   lines.push('| **Q-2:** Final public product name, package scope, and hosting organization | **DECIDED (D-26)** | Product name `BackThought`, CLI and npm package `backthought`, public repository `Dysfunction-Junction/backthought`. |');
   lines.push('| **Q-4:** Windows code-signing decision | **DECIDED (D-16, D-19, D-25)** | Unsigned $0 v0.1.0 ships with SHA-256 hashes and build provenance; apply to SignPath Foundation ($0 open-source code signing) immediately after public v0.1.0 release. |');
-  lines.push('| **O-2 / D-22 / D-25:** Windows 11 Smart App Control test (Mark of the Web, enforcing mode) | **DEFERRED TO SIGNED BUILD (D-25)** | Untested and not supported in unsigned v0.1.0; never advise users to disable Smart App Control. Clean Windows 11 Smart App Control test moves to the first SignPath-signed build. |');
+  lines.push('| **O-2 / D-22 / D-25:** Windows 11 Smart App Control test (Mark of the Web, enforcing mode) | **DEFERRED TO SIGNED BUILD (D-25)** | Untested and not supported in unsigned builds; never advise users to disable Smart App Control. Clean Windows 11 Smart App Control test moves to the first SignPath-signed build. |');
   lines.push(`| **Public-repo provenance & re-measurement** | **PASS** | Built, scanned, tested, and attested from \`Dysfunction-Junction/backthought\` (${report.runLink}) and measured against the attested public bundle above. |`);
-  lines.push('| **WinGet install from public source** | **DEFERRED** | Deferred from v1 after `winget validate` v1.30.320 rejected `.cmd` nested portable launchers (`The file type of the referenced file is not allowed`); no unsigned `.exe` wrapper is shipped. |');
+  lines.push('| **WinGet install from public source** | **DEFERRED** | `winget validate` v1.30.320 rejected the zip bundle, because it does not allow `.cmd` nested portable launchers (`The file type of the referenced file is not allowed`). An unsigned setup `.exe` now ships (`D-27`); a WinGet package for it follows after code signing. |');
   for (const fb of report.fallbacks) {
     lines.push(`| **Disclosure / fallback:** ${fb.item} | **DISCLOSED** | ${fb.detail} |`);
   }
@@ -353,7 +377,26 @@ function renderMarkdown(report) {
   return lines.join('\n');
 }
 
+/**
+ * The release scanner rejects a loose executable. The setup exe is a compressed wrapper that cannot be searched for
+ * text, so it is left out of the scan, and the record says so. Every other file, also an unexpected one, is scanned.
+ */
+function scanAssets(assetsDir, expectedList, version, work) {
+  const setupExe = `BackThought-${version}-win32-x64-setup.exe`;
+  if (!expectedList.includes(setupExe)) return { ...scanReleaseAssets(assetsDir, expectedList), notScanned: [] };
+  const scanDir = join(work, 'scan-assets');
+  mkdirSync(scanDir);
+  const actual = readdirSync(assetsDir);
+  for (const name of actual) if (name !== setupExe) copyFileSync(join(assetsDir, name), join(scanDir, name));
+  const scan = scanReleaseAssets(scanDir, expectedList.filter(name => name !== setupExe));
+  if (!actual.includes(setupExe)) return { ...scan, ok: false, errors: [...scan.errors, `missing expected asset: ${setupExe}`], notScanned: [] };
+  return { ...scan, logs: [...scan.logs, `NOT SCANNED: ${setupExe} (compressed wrapper of the scanned zip)`], notScanned: [setupExe] };
+}
+
 async function runMeasurements(opts) {
+  assert(!IS_WIN || process.env.GITHUB_ACTIONS === 'true' || opts.allowUserPathChanges,
+    'Refusing to run: on Windows this measurement changes your user PATH while it runs. '
+    + 'Run it on GitHub Actions, or pass --allow-user-path-changes.');
   assert(opts.assetsDir && opts.version, 'Required: --assets-dir <dir> --version <ver>');
   const assetsDir = resolve(opts.assetsDir);
   const target = IS_WIN ? 'win32-x64' : 'linux-x64';
@@ -364,19 +407,29 @@ async function runMeasurements(opts) {
   assert(existsSync(archivePath), `Missing archive: ${archivePath}`);
   assert(existsSync(installerPath), `Missing installer: ${installerPath}`);
 
-  const commit = gitHeadSha();
+  const scriptCommit = gitHeadSha();
+  const commit = opts.commit ? opts.commit.slice(0, 12) : scriptCommit;
   const archiveSha256 = sha256File(archivePath);
   const machine = machineDescription(opts.hardwareLabel);
   const machineShort = `${process.platform}-${process.arch} (${(totalmem() / (1024 ** 3)).toFixed(0)} GiB RAM, non-Tier-0 host)`;
   const work = mkdtempSync(join(tmpdir(), 'foundry-measure-v1-'));
-  const origWinPath = IS_WIN ? readWinUserPath() : null;
+  const origWinPath = IS_WIN ? readRawPath() : null;
   const fallbacks = [];
   fallbacks.push({
     item: 'Measurement hardware vs Tier 0 target',
     detail: `Measured on ${machineShort}; results are host/runner hardware, not a 4 GiB Tier 0 PC.`,
   });
+  if (commit !== scriptCommit) {
+    fallbacks.push({
+      item: 'Measuring script commit',
+      detail: `The release was built from \`${commit}\`. The measuring script and the repo-tree identifier scan used \`${scriptCommit}\`.`,
+    });
+  }
 
-  try {
+  const cleanupSteps = [['remove the temp folder', () => rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })]];
+  if (origWinPath !== null) cleanupSteps.unshift(['restore the user PATH', () => restoreWinUserPath(origWinPath)]);
+
+  await withCleanup(async () => {
     // 1. Generate synthetic >= 1 GiB Takeout archive once (seeded, deterministic).
     const takeoutDir = join(work, 'takeout-1gib');
     const takeoutStats = await generateSyntheticTakeout(takeoutDir, opts.takeoutMib);
@@ -385,7 +438,7 @@ async function runMeasurements(opts) {
     const envRoot = join(work, 'env');
     mkdirSync(envRoot, { recursive: true });
     const runEnv = IS_WIN
-      ? { ...process.env, LOCALAPPDATA: envRoot }
+      ? windowsPowerShellEnv({ LOCALAPPDATA: envRoot })
       : { HOME: envRoot, PATH: '/usr/local/bin:/usr/bin:/bin', TMPDIR: work };
     const installRoot = IS_WIN
       ? join(envRoot, 'Programs', 'BackThought')
@@ -411,22 +464,20 @@ async function runMeasurements(opts) {
 
       // Run real installer.
       const inst = IS_WIN
-        ? spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-            ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', installerPath],
-            { env: runEnv, encoding: 'utf8', windowsHide: true, timeout: 300_000 })
-        : spawnSync('/bin/sh', [installerPath], { env: runEnv, encoding: 'utf8', timeout: 300_000 });
+        ? await runProcess(powershellExe, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', installerPath], { env: runEnv, timeoutMs: 300_000 })
+        : await runProcess('/bin/sh', [installerPath], { env: runEnv, timeoutMs: 300_000 });
       assert.equal(inst.status, 0, `Installer failed on run ${runIdx + 1}: ${inst.stderr}`);
 
-      const initRes = runInstalled(launcher, ['init', '--vault', vaultDir, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+      const initRes = await runInstalled(launcher, ['init', '--vault', vaultDir, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
       assert.equal(initRes.status, 0, `init failed: ${initRes.stderr}`);
       lastRecoveryKey = JSON.parse(initRes.stdout).recoveryKey;
 
-      const impRes = runInstalled(launcher, ['import', takeoutDir, '--vault', vaultDir, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+      const impRes = await runInstalled(launcher, ['import', takeoutDir, '--vault', vaultDir, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
       assert.equal(impRes.status, 0, `import failed: ${impRes.stderr}`);
       const impJson = JSON.parse(impRes.stdout);
       assert.equal(impJson.itemsAdded, lastExpectedItems, `Expected ${lastExpectedItems} items, got ${impJson.itemsAdded}`);
 
-      const searchRes = runInstalled(launcher, ['search', NEEDLE, '--vault', vaultDir, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+      const searchRes = await runInstalled(launcher, ['search', NEEDLE, '--vault', vaultDir, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
       assert.equal(searchRes.status, 0, `search failed: ${searchRes.stderr}`);
       const searchJson = JSON.parse(searchRes.stdout);
       assert(searchJson.results.length >= 1, 'Expected planted needle search hit');
@@ -444,32 +495,32 @@ async function runMeasurements(opts) {
     const tinyTakeout = join(work, 'tiny-takeout');
     const tinyStats = await generateSyntheticTakeout(tinyTakeout, 1);
 
-    const dInit = runInstalled(launcher, ['init', '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+    const dInit = await runInstalled(launcher, ['init', '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
     assert.equal(dInit.status, 0, `drill init failed: ${dInit.stderr}`);
-    const dImp = runInstalled(launcher, ['import', tinyTakeout, '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+    const dImp = await runInstalled(launcher, ['import', tinyTakeout, '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
     assert.equal(dImp.status, 0, `drill import failed: ${dImp.stderr}`);
     const dImpCount = JSON.parse(dImp.stdout).itemsAdded;
-    const dSearchBefore = JSON.parse(runInstalled(launcher, ['search', NEEDLE, '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`).stdout).results;
+    const dSearchBefore = JSON.parse((await runInstalled(launcher, ['search', NEEDLE, '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`)).stdout).results;
 
-    const dCopyInit = runInstalled(launcher, ['vault', 'copy', 'init', drillCopy, '--vault', drillOrig, '--label', 'measure-copy', '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+    const dCopyInit = await runInstalled(launcher, ['vault', 'copy', 'init', drillCopy, '--vault', drillOrig, '--label', 'measure-copy', '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
     assert.equal(dCopyInit.status, 0, `copy init failed: ${dCopyInit.stderr}`);
-    const dSeal = runInstalled(launcher, ['vault', 'seal', drillCopy, '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+    const dSeal = await runInstalled(launcher, ['vault', 'seal', drillCopy, '--vault', drillOrig, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
     assert.equal(dSeal.status, 0, `vault seal failed: ${dSeal.stderr}`);
     const sealJson = JSON.parse(dSeal.stdout);
     const compactAnchor = typeof sealJson.anchor === 'string'
       ? sealJson.anchor
       : (sealJson.anchor?.compact ?? sealJson.compactAnchor);
     assert(typeof compactAnchor === 'string' && compactAnchor.length > 0, `Missing compact anchor in seal output: ${dSeal.stdout}`);
-    const verifyOrig = JSON.parse(runInstalled(launcher, ['vault', 'verify', '--vault', drillOrig, '--json'], runEnv).stdout);
+    const verifyOrig = JSON.parse((await runInstalled(launcher, ['vault', 'verify', '--vault', drillOrig, '--json'], runEnv)).stdout);
     const headOrig = JSON.parse(readFileSync(join(drillOrig, 'vault', 'HEAD.json'), 'utf8'));
 
     // Delete original working vault completely, then restore into clean folder using only copy + anchor + passphrase + installed bundle.
     rmSync(drillOrig, { recursive: true, force: true });
-    const dRestore = runInstalled(launcher, ['vault', 'restore', drillCopy, '--anchor', compactAnchor, '--vault', drillRestored, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+    const dRestore = await runInstalled(launcher, ['vault', 'restore', drillCopy, '--anchor', compactAnchor, '--vault', drillRestored, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
     assert.equal(dRestore.status, 0, `vault restore failed: ${dRestore.stderr}`);
-    const verifyRestored = JSON.parse(runInstalled(launcher, ['vault', 'verify', '--vault', drillRestored, '--json'], runEnv).stdout);
+    const verifyRestored = JSON.parse((await runInstalled(launcher, ['vault', 'verify', '--vault', drillRestored, '--json'], runEnv)).stdout);
     const headRestored = JSON.parse(readFileSync(join(drillRestored, 'vault', 'HEAD.json'), 'utf8'));
-    const dSearchAfter = JSON.parse(runInstalled(launcher, ['search', NEEDLE, '--vault', drillRestored, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`).stdout).results;
+    const dSearchAfter = JSON.parse((await runInstalled(launcher, ['search', NEEDLE, '--vault', drillRestored, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`)).stdout).results;
 
     const restoreOk = verifyRestored.ok === true
       && headRestored.manifest_sha256 === headOrig.manifest_sha256
@@ -496,22 +547,22 @@ async function runMeasurements(opts) {
 
     if (IS_WIN) {
       netMethod = 'Bundled Node runtime + offline-preload.mjs (positive control: fetch + net.connect)';
-      const ctrl = spawnSync(bundledNode, ['--import', PRELOAD_URL, '--input-type=module', '-e', "await fetch('http://127.0.0.1:1')"], {
-        env: { ...runEnv, CLI_OFFLINE_LOG: controlLog }, encoding: 'utf8', windowsHide: true,
+      const ctrl = await runProcess(bundledNode, ['--import', PRELOAD_URL, '--input-type=module', '-e', "await fetch('http://127.0.0.1:1')"], {
+        env: { ...runEnv, CLI_OFFLINE_LOG: controlLog },
       });
       positiveControlDetected = ctrl.status !== 0 && /OFFLINE_GATE_VIOLATION/u.test(ctrl.stderr ?? '');
 
       const nEnv = { ...runEnv, CLI_OFFLINE_LOG: attemptLog };
-      const nInit = spawnSync(bundledNode, ['--import', PRELOAD_URL, bundledEntry, 'init', '--vault', netVault, '--passphrase-stdin'], {
-        env: nEnv, input: `${PASSPHRASE}\n`, encoding: 'utf8', windowsHide: true,
+      const nInit = await runProcess(bundledNode, ['--import', PRELOAD_URL, bundledEntry, 'init', '--vault', netVault, '--passphrase-stdin'], {
+        env: nEnv, input: `${PASSPHRASE}\n`,
       });
       assert.equal(nInit.status, 0, `net init failed: ${nInit.stderr}`);
-      const nImp = spawnSync(bundledNode, ['--import', PRELOAD_URL, bundledEntry, 'import', tinyTakeout, '--vault', netVault, '--passphrase-stdin', '--json'], {
-        env: nEnv, input: `${PASSPHRASE}\n`, encoding: 'utf8', windowsHide: true,
+      const nImp = await runProcess(bundledNode, ['--import', PRELOAD_URL, bundledEntry, 'import', tinyTakeout, '--vault', netVault, '--passphrase-stdin', '--json'], {
+        env: nEnv, input: `${PASSPHRASE}\n`,
       });
       assert.equal(nImp.status, 0, `net import failed: ${nImp.stderr}`);
-      const nSearch = spawnSync(bundledNode, ['--import', PRELOAD_URL, bundledEntry, 'search', NEEDLE, '--vault', netVault, '--passphrase-stdin', '--json'], {
-        env: nEnv, input: `${PASSPHRASE}\n`, encoding: 'utf8', windowsHide: true,
+      const nSearch = await runProcess(bundledNode, ['--import', PRELOAD_URL, bundledEntry, 'search', NEEDLE, '--vault', netVault, '--passphrase-stdin', '--json'], {
+        env: nEnv, input: `${PASSPHRASE}\n`,
       });
       assert.equal(nSearch.status, 0, `net search failed: ${nSearch.stderr}`);
       const lines = readFileSync(attemptLog, 'utf8').trim().split(/\r?\n/u).filter(Boolean);
@@ -524,21 +575,21 @@ async function runMeasurements(opts) {
       netMethod = 'Linux strace -f -e trace=socket,connect,sendto,sendmsg (with AF_INET positive control)';
       const straceBin = existsSync('/usr/bin/strace') ? '/usr/bin/strace' : '/bin/strace';
       const negTrace = join(work, 'strace-neg.log');
-      spawnSync(straceBin, ['-f', '-e', 'trace=socket,connect,sendto,sendmsg', '-o', negTrace, bundledNode, '--input-type=module', '-e', "import net from 'node:net'; const s = net.connect(1, '127.0.0.1'); s.on('error', () => {});"], {
-        env: runEnv, encoding: 'utf8', timeout: 30_000,
+      await runProcess(straceBin, ['-f', '-e', 'trace=socket,connect,sendto,sendmsg', '-o', negTrace, bundledNode, '--input-type=module', '-e', "import net from 'node:net'; const s = net.connect(1, '127.0.0.1'); s.on('error', () => {});"], {
+        env: runEnv, timeoutMs: 30_000,
       });
       positiveControlDetected = /\bAF_INET6?\b/u.test(readFileSync(negTrace, 'utf8'));
 
-      const nInit = runInstalled(launcher, ['init', '--vault', netVault, '--passphrase-stdin'], runEnv, `${PASSPHRASE}\n`);
+      const nInit = await runInstalled(launcher, ['init', '--vault', netVault, '--passphrase-stdin'], runEnv, `${PASSPHRASE}\n`);
       assert.equal(nInit.status, 0);
       const impTrace = join(work, 'strace-imp.log');
-      const impRes = spawnSync(straceBin, ['-f', '-e', 'trace=socket,connect,sendto,sendmsg', '-o', impTrace, bundledNode, bundledEntry, 'import', tinyTakeout, '--vault', netVault, '--passphrase-stdin', '--json'], {
-        env: runEnv, input: `${PASSPHRASE}\n`, encoding: 'utf8',
+      const impRes = await runProcess(straceBin, ['-f', '-e', 'trace=socket,connect,sendto,sendmsg', '-o', impTrace, bundledNode, bundledEntry, 'import', tinyTakeout, '--vault', netVault, '--passphrase-stdin', '--json'], {
+        env: runEnv, input: `${PASSPHRASE}\n`,
       });
       assert.equal(impRes.status, 0);
       const searchTrace = join(work, 'strace-search.log');
-      const sRes = spawnSync(straceBin, ['-f', '-e', 'trace=socket,connect,sendto,sendmsg', '-o', searchTrace, bundledNode, bundledEntry, 'search', NEEDLE, '--vault', netVault, '--passphrase-stdin', '--json'], {
-        env: runEnv, input: `${PASSPHRASE}\n`, encoding: 'utf8',
+      const sRes = await runProcess(straceBin, ['-f', '-e', 'trace=socket,connect,sendto,sendmsg', '-o', searchTrace, bundledNode, bundledEntry, 'search', NEEDLE, '--vault', netVault, '--passphrase-stdin', '--json'], {
+        env: runEnv, input: `${PASSPHRASE}\n`,
       });
       assert.equal(sRes.status, 0);
       const inetImp = readFileSync(impTrace, 'utf8').split('\n').filter(l => /\bAF_INET6?\b/u.test(l));
@@ -549,10 +600,10 @@ async function runMeasurements(opts) {
 
     // Measure 5: Peak memory per ARCH §9 command (3 runs each, installed bundle).
     const memoryRows = [];
-    const recordMem = (command, ceilingMiB, fn) => {
+    const recordMem = async (command, ceilingMiB, fn) => {
       const runsMiB = [];
       for (let i = 0; i < opts.runs; i++) {
-        const m = fn(i);
+        const m = await fn(i);
         assert.equal(m.status, 0, `Memory measurement failed for ${command} run ${i + 1}: ${m.stderr}`);
         runsMiB.push(m.peakMiB);
       }
@@ -566,25 +617,25 @@ async function runMeasurements(opts) {
       });
     };
 
-    recordMem('vault verify (no key)', 128, () =>
+    await recordMem('vault verify (no key)', 128, () =>
       measureBundledPeakMiB(bundledNode, bundledEntry, ['vault', 'verify', '--vault', lastVaultDir, '--json'], runEnv, ''),
     );
-    recordMem('backthought check (own process)', 128, () =>
+    await recordMem('backthought check (own process)', 128, () =>
       measureBundledPeakMiB(bundledNode, bundledEntry, ['check', '--vault', lastVaultDir, '--json'], runEnv, ''),
     );
-    recordMem('init (passphrase KDF)', 256, i =>
+    await recordMem('init (passphrase KDF)', 256, i =>
       measureBundledPeakMiB(bundledNode, bundledEntry, ['init', '--vault', join(work, `mem-init-${i}`), '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`),
     );
-    recordMem('import (synthetic archive)', 256, i => {
+    await recordMem('import (synthetic archive)', 256, async i => {
       const v = join(work, `mem-imp-${i}`);
-      const r = runInstalled(launcher, ['init', '--vault', v, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
+      const r = await runInstalled(launcher, ['init', '--vault', v, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
       assert.equal(r.status, 0);
       return measureBundledPeakMiB(bundledNode, bundledEntry, ['import', tinyTakeout, '--vault', v, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`);
     });
-    recordMem('search (passphrase KDF)', 256, () =>
+    await recordMem('search (passphrase KDF)', 256, () =>
       measureBundledPeakMiB(bundledNode, bundledEntry, ['search', NEEDLE, '--vault', lastVaultDir, '--passphrase-stdin', '--json'], runEnv, `${PASSPHRASE}\n`),
     );
-    recordMem('search (recovery key, no KDF)', 192, () =>
+    await recordMem('search (recovery key, no KDF)', 192, () =>
       measureBundledPeakMiB(bundledNode, bundledEntry, ['search', NEEDLE, '--vault', lastVaultDir, '--recovery-key-stdin', '--json'], runEnv, `${lastRecoveryKey}\n`),
     );
     const allMemPass = memoryRows.every(r => r.status === 'PASS');
@@ -603,7 +654,13 @@ async function runMeasurements(opts) {
     const expectedList = opts.expectedAssets
       ? opts.expectedAssets.split(',').map(s => s.trim()).filter(Boolean)
       : [archiveName, installerName, 'SHA256SUMS'];
-    const archiveScan = scanReleaseAssets(assetsDir, expectedList);
+    const archiveScan = scanAssets(assetsDir, expectedList, opts.version, work);
+    for (const name of archiveScan.notScanned) {
+      fallbacks.push({
+        item: 'Setup exe identifier scan',
+        detail: `\`${name}\` was not scanned for identifiers here, because its content is compressed. The release build packs it from the scanned zip and checks it for build-machine paths.`,
+      });
+    }
     const zeroIdentifiersPass = treeScan.status === 0 && archiveScan.ok;
 
     const specRows = [
@@ -678,15 +735,66 @@ async function runMeasurements(opts) {
     const md = renderMarkdown(report);
     if (opts.outMd) writeFileSync(resolve(opts.outMd), md, 'utf8');
     console.log(JSON.stringify({ ok: report.allPassed, commit, archiveSha256, installToSearchTimesSec, memoryRows }));
-    if (!report.allPassed) process.exit(1);
-  } finally {
-    if (IS_WIN && origWinPath !== null) writeWinUserPath(origWinPath);
-    rmSync(work, { recursive: true, force: true });
-  }
+    if (!report.allPassed) process.exitCode = 1;
+  }, cleanupSteps);
+}
+
+/** Checks the timeout, cleanup and asset-list helpers. Changes nothing outside a temp folder. */
+async function selfTest() {
+  const work = mkdtempSync(join(tmpdir(), 'foundry-measure-self-test-'));
+  await withCleanup(async () => {
+    // A launcher starts Node, as the installed command does. The timeout must stop both.
+    const pidFile = join(work, 'pid.txt');
+    const sleeper = join(work, 'sleeper.mjs');
+    writeFileSync(sleeper, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\n`);
+    const launcher = join(work, IS_WIN ? 'launcher.cmd' : 'launcher.sh');
+    writeFileSync(launcher, IS_WIN
+      ? `@echo off\r\n"${process.execPath}" "${sleeper}" & exit /b\r\n`
+      : `#!/bin/sh\n"${process.execPath}" "${sleeper}"\nexit 0\n`, { mode: 0o755 });
+    await assert.rejects(runInstalled(launcher, [], process.env, '', 5_000), /Timed out after 5s/u);
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    const deadline = Date.now() + 10_000;
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    while (alive() && Date.now() < deadline) await new Promise(done => setTimeout(done, 100));
+    assert(!alive(), 'A timeout must stop the grandchild process');
+
+    // Every cleanup step runs, and the first error wins.
+    const steps = [];
+    const realError = console.error;
+    console.error = () => {};
+    try {
+      await assert.rejects(withCleanup(async () => { throw new Error('first'); }, [
+        ['one', () => { steps.push(1); throw new Error('second'); }],
+        ['two', () => { steps.push(2); }],
+      ]), /^Error: first$/u);
+      await assert.rejects(withCleanup(async () => {}, [['one', () => { throw new Error('cleanup'); }]]), /^Error: cleanup$/u);
+    } finally {
+      console.error = realError;
+    }
+    assert.deepEqual(steps, [1, 2]);
+
+    // The setup exe is disclosed instead of scanned; an unexpected file and a missing setup exe still fail.
+    const assets = join(work, 'assets');
+    const setupExe = 'BackThought-9.9.9-win32-x64-setup.exe';
+    mkdirSync(assets);
+    writeFileSync(join(assets, 'notes.txt'), 'clean\n');
+    writeFileSync(join(assets, setupExe), 'MZ');
+    const scan = (label) => { const dir = join(work, label); mkdirSync(dir); return scanAssets(assets, ['notes.txt', setupExe], '9.9.9', dir); };
+    const clean = scan('clean');
+    assert.deepEqual([clean.ok, clean.notScanned], [true, [setupExe]], clean.errors.join('; '));
+    writeFileSync(join(assets, 'extra.txt'), 'extra\n');
+    assert.deepEqual(scan('extra').errors, ['unexpected extra asset: extra.txt']);
+    rmSync(join(assets, 'extra.txt'));
+    rmSync(join(assets, setupExe));
+    assert.equal(scan('missing').ok, false);
+  }, [['remove the temp folder', () => rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })]]);
+  console.log('measure-v1 self-test passed (process tree timeout, cleanup order, asset scan).');
 }
 
 const opts = parseArgs(process.argv.slice(2));
-if (opts.renderOnly) {
+if (opts.selfTest) {
+  await selfTest();
+} else if (opts.renderOnly) {
   assert(opts.inJson && opts.outMd, 'Usage: --render-only --in-json <path> --out-md <path>');
   const report = JSON.parse(readFileSync(resolve(opts.inJson), 'utf8'));
   writeFileSync(resolve(opts.outMd), renderMarkdown(report), 'utf8');

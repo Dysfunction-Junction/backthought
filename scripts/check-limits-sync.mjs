@@ -56,7 +56,7 @@ for (const [tag, authoritative] of Object.entries(expectedBlocks)) {
 }
 
 // 2. Smart App Control verbatim D-25 notice must appear in docs/LIMITS.md, docs/USER_GUIDE.md, and README.md.
-const SAC_NOTICE = '**Windows 11 Smart App Control: untested and not supported in unsigned v0.1.0 (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.';
+const SAC_NOTICE = '**Windows 11 Smart App Control: untested and not supported in unsigned builds (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.';
 for (const [name, content] of [
   ['docs/LIMITS.md', limits],
   ['docs/USER_GUIDE.md', guide],
@@ -79,7 +79,7 @@ assert(/\]\(LIMITS\.md(?:#[^)]+)?\)/u.test(guide.slice(eraseIdx, upgradeIdx)),
 
 // 4. README.md must no longer carry spec-only wording and must link via valid Markdown links to LIMITS, USER_GUIDE, V1_MEASURES.
 assert(!/specification only,\s*no code yet/iu.test(readme), 'README.md must not say "specification only, no code yet"');
-assert(readme.includes('v0.1.0') || readme.includes('v1 candidate, not released'), 'README.md must state a release or candidate version status');
+assert(/\bv\d+\.\d+\.\d+\b/u.test(readme) || readme.includes('v1 candidate, not released'), 'README.md must state a release or candidate version status');
 for (const target of ['docs/LIMITS.md', 'docs/USER_GUIDE.md', 'docs/V1_MEASURES.md']) {
   assert(existsSync(join(REPO_ROOT, ...target.split('/'))), `Linked document does not exist: ${target}`);
   assert(readme.includes(`](${target})`), `README.md must contain a Markdown link to ${target}`);
