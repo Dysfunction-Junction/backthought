@@ -384,7 +384,7 @@ jobs:
           - **Windows, portable:** \`backthought-${RELEASE_VERSION}-win32-x64.zip\` and \`install.ps1\`
           - **Linux:** \`backthought-${RELEASE_VERSION}-linux-x64.tar.gz\` and \`install.sh\`
 
-          Before you run anything, check the files of your install method. The first commands print checksums, which must equal the lines in \`SHA256SUMS\` below. The \`gh attestation verify\` commands prove that this repository built the files.
+          Before you run anything, check the files of your install method. The first commands print checksums, which must equal the lines in \`SHA256SUMS\` below (upper or lower case does not matter). The \`gh attestation verify\` commands prove that this repository built the files.
 
           **Windows, setup wizard** (PowerShell):
 

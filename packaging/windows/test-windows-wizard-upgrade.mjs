@@ -143,19 +143,33 @@ async function lockFile(file) {
   };
 }
 
-/** Adds or removes a rule that denies this user to read values of HKCU\Environment. Writing stays allowed. */
-function denyPathRead(denied) {
-  runPs([
+/**
+ * Runs setup while a rule denies this user to read values of HKCU\Environment (writing stays allowed).
+ * One PowerShell process does it all, because PowerShell cannot start while the rule is there.
+ */
+function runSetupWithUnreadablePath(exe) {
+  const exitCode = runPs([
     '$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree,',
     '  [System.Security.AccessControl.RegistryRights]"ReadPermissions, ChangePermissions")',
+    '$access = [System.Security.AccessControl.AccessControlSections]::Access',
+    '$me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+    '$rule = New-Object System.Security.AccessControl.RegistryAccessRule($me, "QueryValues", "Deny")',
+    '$acl = $k.GetAccessControl($access); $acl.AddAccessRule($rule); $k.SetAccessControl($acl)',
     'try {',
-    '  $acl = $k.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)',
-    '  $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
-    '  $rule = New-Object System.Security.AccessControl.RegistryAccessRule($me, "QueryValues", "Deny")',
-    `  ${denied ? '$acl.AddAccessRule($rule)' : '[void]$acl.RemoveAccessRule($rule)'}`,
-    '  $k.SetAccessControl($acl)',
-    '} finally { $k.Dispose() }',
-  ]);
+    '  $readable = $true',
+    '  try { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $false).Dispose() } catch { $readable = $false }',
+    '  if ($readable) { throw "The test rule does not stop PATH from being read" }',
+    '  $info = New-Object System.Diagnostics.ProcessStartInfo($env:BT_TEST_SETUP, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART")',
+    '  $info.UseShellExecute = $false',
+    '  $p = [System.Diagnostics.Process]::Start($info)',
+    '  if (-not $p.WaitForExit(180000)) { throw "Setup did not finish" }',
+    '  [Console]::Out.Write($p.ExitCode)',
+    '} finally {',
+    '  $acl = $k.GetAccessControl($access); [void]$acl.RemoveAccessRule($rule); $k.SetAccessControl($acl)',
+    '  $k.Dispose()',
+    '}',
+  ], { BT_TEST_SETUP: exe });
+  assert.equal(exitCode, '0', 'Setup must succeed when PATH cannot be read');
 }
 
 /** A refused run changes nothing: files, registration, PATH and shortcuts. */
@@ -319,13 +333,7 @@ const cases = {
 
   '7b: PATH that this user may not read': async () => {
     writeRawUserPath(textPath(BASE_PATH));
-    denyPathRead(true);
-    try {
-      assert.throws(() => readRawPath(), 'The test rule must stop PATH from being read');
-      runSetup(newSetup, 0);
-    } finally {
-      denyPathRead(false);
-    }
+    runSetupWithUnreadablePath(newSetup);
     assertUserPath(BASE_PATH, 'An unreadable PATH must not be written');
     assert.equal(readOwnedPathEntry(), null);
     await uninstallWizard(appRoot);

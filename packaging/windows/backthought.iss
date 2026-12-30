@@ -755,6 +755,13 @@ begin
     Log('Shortcut could not be read or deleted: ' + FileName);
 end;
 
+procedure DeleteShortcutRecord(const ValueName: String);
+begin
+  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName);
+  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256');
+  DeleteSetupKeyIfEmpty;
+end;
+
 // Removes only a recorded shortcut, then its record. False, with the record kept, if that failed.
 function RemoveOwnedShortcut(const ValueName: String): Boolean;
 var
@@ -769,9 +776,7 @@ begin
     Result := DeleteShortcutIfOwned(ValueName, ShortcutFile(ValueName));
   if not Result then
     Exit;
-  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName);
-  RegDeleteValue(HKEY_CURRENT_USER, SetupKey, ValueName + 'SHA256');
-  DeleteSetupKeyIfEmpty;
+  DeleteShortcutRecord(ValueName);
 end;
 
 // False if the shortcut was skipped, because the user has one with this name, or could not be created.
@@ -802,7 +807,10 @@ begin
   end;
   // Without the record, uninstall would leave the shortcut behind.
   if Created and not Result then
+  begin
     DeleteFile(FileName);
+    DeleteShortcutRecord(ValueName);
+  end;
 end;
 
 // ---------- Setup events ----------
