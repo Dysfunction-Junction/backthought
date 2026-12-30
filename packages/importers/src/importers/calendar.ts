@@ -70,6 +70,11 @@ function localZone(raw: string, params: Parameters<typeof getParamValue>[0], nor
   return zone.length <= MAX_ZONE_CHARS && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(zone) ? zone : '';
 }
 
+interface DateMark {
+  allDay?: boolean;
+  zone?: string;
+}
+
 /** Parses RFC 5545 iCalendar content into calendar metadata and VEVENT records. */
 export function parseIcalendar(icsText: string): ParsedCalendar {
   const cleaned = icsText.replace(/^\ufeff/, '');
@@ -80,6 +85,10 @@ export function parseIcalendar(icsText: string): ParsedCalendar {
   const events: ParsedCalendarEvent[] = [];
   let inEvent = false;
   let current: ParsedCalendarEvent | null = null;
+  // The marks of the current event's last DTSTART and DTEND. They are written once, at END:VEVENT, and only when set:
+  // `delete` would turn every event into a dictionary object, which takes more than twice the memory.
+  let start: DateMark = {};
+  let end: DateMark = {};
 
   for (const rawLine of unfolded.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -89,10 +98,18 @@ export function parseIcalendar(icsText: string): ParsedCalendar {
     if (upper === 'BEGIN:VEVENT') {
       inEvent = true;
       current = { attendees: [], categories: [] };
+      start = {};
+      end = {};
       continue;
     }
     if (upper === 'END:VEVENT') {
-      if (current) events.push(current);
+      if (current) {
+        if (start.allDay) current.startsAllDay = true;
+        if (end.allDay) current.endsAllDay = true;
+        if (start.zone !== undefined) current.startZone = start.zone;
+        if (end.zone !== undefined) current.endZone = end.zone;
+        events.push(current);
+      }
       current = null;
       inEvent = false;
       continue;
@@ -127,17 +144,11 @@ export function parseIcalendar(icsText: string): ParsedCalendar {
         break;
       case 'DTSTART':
         current.dtstart = normalizeTimestamp(rawVal);
-        if (isAllDay(rawVal, params, current.dtstart)) current.startsAllDay = true;
-        else delete current.startsAllDay;
-        current.startZone = localZone(rawVal, params, current.dtstart);
-        if (current.startZone === undefined) delete current.startZone;
+        start = { allDay: isAllDay(rawVal, params, current.dtstart), zone: localZone(rawVal, params, current.dtstart) };
         break;
       case 'DTEND':
         current.dtend = normalizeTimestamp(rawVal);
-        if (isAllDay(rawVal, params, current.dtend)) current.endsAllDay = true;
-        else delete current.endsAllDay;
-        current.endZone = localZone(rawVal, params, current.dtend);
-        if (current.endZone === undefined) delete current.endZone;
+        end = { allDay: isAllDay(rawVal, params, current.dtend), zone: localZone(rawVal, params, current.dtend) };
         break;
       case 'DTSTAMP':
         current.dtstamp = normalizeTimestamp(rawVal);

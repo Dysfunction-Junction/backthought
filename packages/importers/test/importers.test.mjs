@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -504,6 +505,18 @@ test('A-70: a calendar date without a time is marked, and only there; derived re
   for await (const record of calendarDeriver.derive(stored, Readable.from([Buffer.from(event('SUMMARY:x', 'DTSTART;VALUE=DATE:20241224'))]))) derived.push(record);
   assert.equal(derived[0].text, `Event: x\nStart: ${day}`);
   assert.ok(!JSON.stringify(derived).includes('AllDay'));
+});
+
+test('A-70: the date marks do not turn parsed events into dictionary objects, which take twice the memory', () => {
+  // A child process, because the check needs a V8 flag.
+  const script = `
+    import { parseIcalendar } from ${JSON.stringify(new URL('../dist/index.js', import.meta.url).href)};
+    const dates = [';VALUE=DATE:20261222', ':20261222T090000', ';TZID=America/Chicago:20261222T090000', ':20261222T090000Z'];
+    const ics = dates.map(d => 'BEGIN:VEVENT\\r\\nDTSTART' + d + '\\r\\nDTSTART' + d + '\\r\\nDTEND' + d + '\\r\\nEND:VEVENT\\r\\n').join('');
+    console.log(parseIcalendar(ics).events.map(event => %HasFastProperties(event)).join());`;
+  const child = spawnSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), 'true,true,true,true');
 });
 
 test('A-70: a calendar time without a UTC offset is marked with its zone name; values and derived records stay the same', async () => {
