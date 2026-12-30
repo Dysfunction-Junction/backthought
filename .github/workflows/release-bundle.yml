@@ -32,6 +32,9 @@ jobs:
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Compute and validate bundle version
         id: ver
         shell: bash
@@ -51,6 +54,14 @@ jobs:
           if ! printf '%s' "$ver" | grep -Eq "^$num\.$num\.$num(-$id(\.$id)*)?\$"; then
             echo "Version is not strict SemVer: $ver" >&2
             exit 1
+          fi
+          # `backthought --version` prints the version of packages/cli/package.json.
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            cli="$(jq -er .version packages/cli/package.json)"
+            if [ "$ver" != "$cli" ]; then
+              echo "Tag version $ver differs from packages/cli/package.json ($cli)" >&2
+              exit 1
+            fi
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: $ver"
@@ -372,6 +383,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The identifier scan would take the example address in the notes for a real one.
+          at='@'
           cat > release-notes.md <<EOF
           # BackThought ${GITHUB_REF_NAME}
 
@@ -423,6 +436,12 @@ jobs:
           - **Windows, setup wizard (x64, recommended):** double-click \`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`. It installs per-user without an admin prompt, adds a **BackThought** icon to the desktop (optional) and the Start Menu, and uninstalls from Windows Settings -> Apps without deleting your vault. Until SignPath Foundation code signing is active, Windows SmartScreen shows an "Unknown publisher" prompt ("More info" -> "Run anyway").
           - **Windows, portable (x64, per-user, no admin):** with the zip and \`install.ps1\` in the same folder, run \`powershell -ExecutionPolicy Bypass -File .\install.ps1\`
           - **Linux (x86_64, glibc 2.35+, non-root):** with the tar.gz and \`install.sh\` in the same folder, run \`sh ./install.sh\`
+
+          ## Known limits in this version
+
+          - BackThought has no screen for browsing your data yet. The icon opens setup and import. You search by typing \`backthought search <word>\` in a terminal.
+          - Search results show the day you imported an item, not the item's own date. \`--from\` and \`--until\` also filter by the import day.
+          - A search with an apostrophe or an email address (for example \`don't\` or \`a${at}b.com\`) stops with an internal error. This is also in v0.1.0.
 
           ## Documentation
 
