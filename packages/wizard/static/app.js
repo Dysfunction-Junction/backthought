@@ -207,7 +207,13 @@ async function search(query = box.words()) {
     renderResults();
     return;
   }
+  const { first, last } = dates.value();
   found = { query, items: null, more: false };
+  if (first && last && first > last) {
+    $('search-status').textContent = '';
+    $('search-results').replaceChildren(createMessage('Check the dates', 'The first day is after the last day.'));
+    return;
+  }
   $('search-status').textContent = '';
   $('search-results').replaceChildren(createBusy('Searching...'));
   const result = await session.search({ query, ...only(), ...dayRange(dates.value()) });

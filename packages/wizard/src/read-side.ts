@@ -143,6 +143,29 @@ function readerText(item: NonNullable<ReturnType<typeof listed>>, value: unknown
 /** = the snippet length of `backthought timeline`. */
 const TIMELINE_SNIPPET_CHARS = 200;
 
+/**
+ * A list entry is small and shows the title and the date already, so a preview drops them, and of a mail's header lines
+ * (with full addresses) it keeps the sender's name. `text` is one line; a search preview can start and end anywhere.
+ */
+function preview(item: NonNullable<ReturnType<typeof listed>>, text: string): string {
+  const cut = text.startsWith('... ');
+  let rest = cut ? text.slice(4) : text;
+  const first = `${TITLE_LABELS[item.source]}: ${item.title}`;
+  if (item.title && rest.startsWith(first)) rest = rest.slice(first.length).trim();
+  else if (item.source !== 'mail') return text;
+  if (item.source !== 'mail') return rest;
+  // The words before "From:" are the end of the subject, or this is not the header.
+  const from = /^(.*?) ?\bFrom: "?([^<>"]+?)"? <[^<>]*(?:>|$)/u.exec(rest);
+  const sender = from !== null && (from[1] === '' || first.endsWith(from[1]!)) ? `From ${from[2]}.` : '';
+  if (sender) rest = rest.slice(from![0].length).trim();
+  // Everything up to the header's own date is header; without it the preview ends inside the header.
+  const stamp = item.date === null ? null : /(?:^|.*? )(\d{4}-\d\d-\d\dT[\d:.]+Z)(?: |$)/u.exec(rest);
+  if (stamp !== null && Date.parse(stamp[1]!) === Date.parse(item.date!)) rest = rest.slice(stamp[0].length);
+  else if (sender) rest = '';
+  else if (cut) return text;
+  return `${sender} ${rest}`.trim();
+}
+
 function listedAll(values: unknown) {
   if (!Array.isArray(values)) return undefined;
   const items = [];
@@ -152,13 +175,7 @@ function listedAll(values: unknown) {
     let snippet = clean((value as Record<string, unknown>).snippet).replace(/\s+/gu, ' ').trim();
     // The timeline cuts at 200 characters, often inside a word.
     if ([...snippet].length >= TIMELINE_SNIPPET_CHARS - 1) snippet = snippet.replace(/ \S*$/u, ' ...');
-    // The text starts with the title, which the page shows already.
-    const first = `${TITLE_LABELS[item.source]}: ${item.title}`;
-    if (item.title && snippet.startsWith(first)) snippet = snippet.slice(first.length).trim();
-    // Then come the lines From, To and Date, with full addresses: the name and the message say more in a small space.
-    const head = /^From: "?([^<>"]+?)"? <[^<>]*> To: .*? Date: \d{4}-\S+(?: |$)/u.exec(snippet);
-    if (item.source === 'mail' && head) snippet = `From ${head[1]}. ${snippet.slice(head[0].length)}`.trim();
-    items.push({ ...item, snippet });
+    items.push({ ...item, snippet: preview(item, snippet) });
   }
   return items;
 }
