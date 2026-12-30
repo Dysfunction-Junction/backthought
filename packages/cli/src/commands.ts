@@ -824,7 +824,7 @@ async function listed(item: IndexedItem) {
 /** A-49: each line names its event sequence number, so a redaction target can be picked without --json. */
 function resultLine(r: Awaited<ReturnType<typeof listed>> & { snippet: string }): string {
   const id = r.itemId === String(r.eventSeq) ? '' : `  item ${r.itemId}`;
-  const text = r.title === null || r.snippet.includes(r.title) ? r.snippet : `${r.title} | ${r.snippet}`;
+  const text = r.title === null || r.snippet.includes(r.title) ? r.snippet : [r.title, r.snippet].filter(Boolean).join(' | ');
   const date = r.itemDate ?? `imported ${r.importedAt}`;
   return printable(`${date}  ${r.source}  event ${r.eventSeq}${id}  ${text}`).replace(/[\n\t]/gu, ' ') + '\n';
 }
@@ -844,10 +844,10 @@ const TIMELINE_SNIPPET_CHARS = 200;
 async function timeline(ctx: Context): Promise<void> {
   const { before, undated, filters } = ctx.request;
   const page = await readIndex(ctx, (index, options) => index.timelineIndex(options, { ...filters, before, undated }));
-  const { shownText } = await import('./derive.ts');
+  const { timelineText } = await import('./derive.ts');
   const items = [];
   for (const item of page.items) {
-    items.push({ ...await listed(item), snippet: oneLine(shownText(item.mime, item.head ?? ''), TIMELINE_SNIPPET_CHARS) });
+    items.push({ ...await listed(item), snippet: oneLine(timelineText(item.mime, item.head), TIMELINE_SNIPPET_CHARS) });
   }
   const next = page.next === null ? null : formatCursor(page.next);
   if (ctx.request.json) ctx.out({ items, next });

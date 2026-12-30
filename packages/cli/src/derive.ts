@@ -218,6 +218,20 @@ export function shownText(mime: string | null, text: string): string {
   return mediaType(mime) === 'text/plain' ? text : withoutHtml(text);
 }
 
+/**
+ * A-70: the text of an item's timeline snippet, from its first chunk. The title and the date of a mail are shown beside
+ * it, so its snippet starts at the body: after the first blank line, which `renderItem` writes between the header lines
+ * and the body. Without a body in the first chunk it is the sender. Nothing inside the body is removed.
+ */
+export function timelineText(mime: string | null, head: string | null): string {
+  const text = head ?? '';
+  if (mediaType(mime) !== 'message/rfc822') return shownText(mime, text);
+  const blank = text.indexOf('\n\n');
+  const body = blank === -1 ? '' : shownText(mime, text.slice(blank + 2));
+  if (body.trim()) return body;
+  return /^From: (.+)$/mu.exec(blank === -1 ? text : text.slice(0, blank))?.[1] ?? '';
+}
+
 /** A MIME type without its parameters, in lower case. */
 function mediaType(mime: string | null): string {
   return (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();

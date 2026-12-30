@@ -7,10 +7,11 @@ import * as importers from 'importers';
 import { decodeKeyring, decodeVaultMetadata, ensureCollectionKeys, VaultWriter } from 'vault';
 import { syntheticEmail, writeZipArchive } from 'importers/fixtures';
 import { parseCommandLine, parseCursor } from '../dist/args.js';
-import { DERIVER_VERSION, displayText, itemTitle, loadProjection, MAX_DERIVE_BYTES, MAX_TEXT_BYTES } from '../dist/derive.js';
+import * as derive from '../dist/derive.js';
 import { printable, withoutHtml } from '../dist/html.js';
 import { cleanEnv, initVault, PASSPHRASE, runBin, runInline, scratch } from './helpers.mjs';
 
+const { DERIVER_VERSION, displayText, itemTitle, loadProjection, MAX_DERIVE_BYTES, MAX_TEXT_BYTES } = derive;
 const WORDS = { plain: 'plovastrine', html: 'mirquellon', partner: 'tazzelwick', event: 'quellivarn', person: 'Zorvelda' };
 
 const mail = (id, date, subject, body, type = 'text/plain') => [
@@ -114,7 +115,14 @@ test('search, timeline and show: dates, titles, filters, paging, readable text w
   assert.equal(all.items[0].itemDate, '2024-03-10T00:00:00.000Z');
   assert.equal(all.items[3].itemDate, '1901-01-01T00:00:00.000Z');
   assert.equal(all.next, null);
-  assert.match(all.items[2].snippet, /^Subject: Plain news From: /u);
+  assert.match(all.items[2].snippet, /^I don't know plovastrine\./u, 'the body, not the header lines');
+  assert.match(all.items[1].snippet, /^Hello mirquellon/u);
+  assert.match(await h.ok(['timeline']), /event \d+ {2}Plain news \| I don't know/u);
+  // The newest match, also when an older one matches better.
+  const sorted = (await h.json(['search', 'Plain OR news OR Hello OR old', '--fts', '--sort', 'newest'])).results;
+  assert.deepEqual(sorted.map(hit => hit.itemDate.slice(0, 4)), ['2023', '2023', '1901']);
+  assert.equal(sorted[0].title, 'Web page');
+  assert.deepEqual(Object.keys(sorted[0]), Object.keys(plain));
   assert.ok(all.items.every(item => [...item.snippet].length <= 200));
   const withUndated = await h.json(['timeline', '--undated']);
   assert.equal(withUndated.items.at(-1).itemId, person.itemId);
@@ -220,6 +228,7 @@ test('arguments: stdin values need a stdin credential, and positions and dates a
     ['timeline', 'planted'], ['show', '1', 'planted']]) assert.throws(() => parse(argv), /secrets/iu);
   assert.deepEqual(parse(['timeline', '--undated', '--before', 'undated_5']).before, { sourceAt: null, eventSeq: 5 });
   assert.deepEqual(parseCursor('2024-01-01T00:00:00.000Z_5', false), { sourceAt: '2024-01-01T00:00:00.000Z', eventSeq: 5 });
+  assert.equal(parse(['search', 'q', '--sort', 'newest']).filters.sort, 'newest');
   const parsed = parse(['search', 'q', '--fts', '--imported-from', '2024-01-01', '--imported-until', '2025-01-01']);
   assert.deepEqual([parsed.filters.fts, parsed.filters.importedFrom, parsed.filters.importedUntil], [true, '2024-01-01', '2025-01-01']);
 });
@@ -252,11 +261,23 @@ test('the indexed text of an all-day event is the same as in v0.1, with the same
   ].join('\n')]);
 });
 
+test('a timeline snippet of a mail starts at its body, or is the sender when the first chunk holds no body', () => {
+  const { timelineText } = derive;
+  const from = `Ann <${syntheticEmail('ann')}>`;
+  const head = `Subject: Hi\nFrom: ${from}\nTo: x\nDate: 2024-01-01T00:00:00Z`;
+  const mime = 'message/rfc822';
+  assert.equal(timelineText(mime, `${head}\n\nFrom: a line of the body\nSubject: too\n\nTo: end`), 'From: a line of the body\nSubject: too\n\nTo: end');
+  assert.equal(timelineText(mime, `${head}\n\n<p>Hello <b>you</b></p>`).trim(), 'Hello  you');
+  for (const none of [head, `${head}\n\n`, `${head}\n\n<img src=x>`]) assert.equal(timelineText(mime, none), from, none);
+  assert.equal(timelineText(mime, 'Subject: From: x'), '');
+  assert.equal(timelineText(mime, null), '');
+  for (const type of ['text/plain', 'text/calendar', 'text/vcard']) assert.equal(timelineText(type, `${head}\n\nBody`), `${head}\n\nBody`);
+});
+
 test('markup in a plain text item is kept in show, search and timeline; in a mail it is removed', async t => {
   const h = await home(t);
   plantText(h.vault, 'Use <button>Submit</button> for\u0007 the zorblatticle form.');
   const literal = 'Use <button>Submit</button> for';
-  assert.equal(parse(['search', 'q', '--sort', 'newest']).filters.sort, 'newest');
   const [hit] = (await h.json(['search', 'zorblatticle'])).results;
   assert.ok(hit.snippet.startsWith(literal), hit.snippet);
   const row = (await h.json(['timeline', '--undated'])).items.find(item => item.itemId === hit.itemId);
