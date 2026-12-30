@@ -65,17 +65,17 @@ export function chunkPlainText(text: string): string[] {
   return chunks;
 }
 
-/** Copy at most `MAX_DERIVE_BYTES`; `truncated` says whether the item had more bytes. */
-function copyFrames(frames: Iterable<Uint8Array>): { bytes: Buffer; truncated: boolean } {
+/** Copy at most `limit` bytes; `truncated` says whether the item had more bytes. */
+function copyFrames(frames: Iterable<Uint8Array>, limit = MAX_DERIVE_BYTES): { bytes: Buffer; truncated: boolean } {
   const parts: Buffer[] = [];
   let total = 0;
   let truncated = false;
   for (const frame of frames) {
-    if (total >= MAX_DERIVE_BYTES) { // keep iterating so the index can authenticate the rest
+    if (total >= limit) { // keep iterating so the index can authenticate the rest
       if (frame.length > 0) truncated = true;
       continue;
     }
-    const take = Math.min(frame.length, MAX_DERIVE_BYTES - total);
+    const take = Math.min(frame.length, limit - total);
     if (take < frame.length) truncated = true;
     const copy = Buffer.alloc(take);
     copy.set(frame.subarray(0, take));
@@ -183,11 +183,17 @@ export function itemText(parsers: Parsers, mime: string | null, bytes: Buffer, t
 }
 
 /**
+ * A-70: `show` parses this much of a calendar. Parsed events take many times their size in memory: 8 MiB of small events
+ * brought `show` with a passphrase to its 256 MiB ceiling on Linux. The text of such a calendar is cut at 1 MiB anyway.
+ */
+export const MAX_SHOWN_CALENDAR_BYTES = 4 * 1024 * 1024;
+
+/**
  * A-70: the readable text of one item for display, from its plaintext frames, without HTML. Null when its type has no
- * text. `truncated`: the item is larger than `MAX_DERIVE_BYTES` or its text larger than `MAX_TEXT_BYTES`.
+ * text. `truncated`: the item is larger than the part that is parsed, or its text is larger than `MAX_TEXT_BYTES`.
  */
 export function displayText(parsers: Parsers, mime: string | null, frames: Iterable<Uint8Array>): { text: string | null; truncated: boolean } {
-  const { bytes, truncated } = copyFrames(frames);
+  const { bytes, truncated } = copyFrames(frames, mediaType(mime) === 'text/calendar' ? MAX_SHOWN_CALENDAR_BYTES : undefined);
   try {
     const budget = new TextBudget();
     if (!renderItem(parsers, mime, bytes, truncated, budget)) return { text: null, truncated: false };
@@ -195,6 +201,11 @@ export function displayText(parsers: Parsers, mime: string | null, frames: Itera
   } finally {
     bytes.fill(0);
   }
+}
+
+/** A MIME type without its parameters, in lower case. */
+function mediaType(mime: string | null): string {
+  return (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();
 }
 
 /** The first line `renderItem` writes for each type, and the text it writes when the item has no title. */
@@ -212,7 +223,7 @@ const MAX_TITLE_CHARS = 200;
  */
 export function itemTitle(stored: string | null, mime: string | null, head: string | null): string | null {
   const first = (head ?? '').trimStart().split('\n', 1)[0]!.trimEnd();
-  const title = stored ?? TITLE_LINES[(mime ?? '').split(';', 1)[0]!.trim().toLowerCase()]?.exec(first)?.[1] ?? '';
+  const title = stored ?? TITLE_LINES[mediaType(mime)]?.exec(first)?.[1] ?? '';
   return oneLine(withoutHtml(title), MAX_TITLE_CHARS) || null;
 }
 

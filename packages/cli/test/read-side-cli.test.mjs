@@ -213,6 +213,10 @@ test('displayText says when text was cut, by the input limit and by the text lim
   assert.equal(show('message/rfc822', large).truncated, true);
   const events = `BEGIN:VCALENDAR\r\n${`BEGIN:VEVENT\r\nSUMMARY:${'e'.repeat(1000)}\r\nEND:VEVENT\r\n`.repeat(1100)}END:VCALENDAR\r\n`;
   assert.equal(show('text/calendar', events).truncated, true);
+  // A calendar is parsed only up to 4 MiB: the event after the padding is not shown, and the result says it was cut.
+  const padded = `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:first\r\nEND:VEVENT\r\n${'X-PAD:x\r\n'.repeat(500_000)}BEGIN:VEVENT\r\nSUMMARY:last\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+  const calendar = show('text/calendar; charset=utf-8', padded);
+  assert.deepEqual([calendar.text, calendar.truncated], ['Event: first', true]);
 });
 
 test('titles come from the first line of the text; HTML and control characters are removed for display', () => {

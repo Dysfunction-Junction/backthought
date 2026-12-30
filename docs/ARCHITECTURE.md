@@ -871,7 +871,7 @@ from the process's own peak-usage counter. A ceiling may be raised only by a rec
 | `import` | 256 MiB | Independent of archive size |
 | `search` (recovery key / no passphrase KDF) | 192 MiB | Full text; vectors scanned in batches (passphrase-unlocked `search` falls under the 256 MiB passphrase-KDF row above; see A-39) |
 | `timeline` (recovery key / no passphrase KDF) | 192 MiB | Reads the index as `search` does (A-70) |
-| `show` | 256 MiB | Parses an item as `import` does, at most its first 8 MiB (A-70). Measured 2026-12-30 on Windows with the recovery key: 139.5 MiB for a mail over 14 MB, 229.0 MiB for an 8 MB calendar of about 80,000 small events |
+| `show` | 256 MiB | Parses an item as `import` does, at most its first 8 MiB, or 4 MiB of a calendar (A-70). Measured 2026-12-30 on Windows with a passphrase: 208.7 MiB for a mail over 14 MB, 221.7 MiB for an 8 MB calendar of about 80,000 small events. Parsing all 8 MB of that calendar needed 255.6 MiB on Linux |
 | Wizard server | 192 MiB | Exits when the wizard closes; measured at or under 128 MiB so a 256 MiB child stays within the 384 MiB tree ceiling (`foundry check` falls under the 128 MiB keyless `vault verify` row, A-59). The wizard's own peak is read inside the process; its tree is the wizard plus one step child plus that child's helper. Measured 2026-12-18 on Windows: wizard own 54.7 MiB, `check` 49.1 MiB, its PowerShell helper (CIM classes only) 86.6 MiB, `check` tree 135.8 MiB of 256 MiB, wizard tree 190.5 MiB of 384 MiB |
 | Mode A receiver | 96 MiB | |
 

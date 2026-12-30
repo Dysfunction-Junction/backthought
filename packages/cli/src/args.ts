@@ -746,7 +746,8 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
   'show': 'Usage: backthought show <item-id> | --id-stdin  [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Shows one item from the vault. For an imported item, the id is the number that `backthought search` and\n'
     + '  `backthought timeline` show after "event" (`--json`: itemId).\n'
-    + '  The text comes from the first 8 MiB of the item and is at most 1 MiB; the output says when it was cut.\n'
+    + '  The text comes from the first 8 MiB of the item (4 MiB of a calendar) and is at most 1 MiB. The output says\n'
+    + '  when it was cut.\n'
     + '  --id-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the item id.\n',
   'vault verify': 'Usage: backthought vault verify [--json]\n',
   'vault drill': 'Usage: backthought vault drill <copy> [--copy <id>] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'

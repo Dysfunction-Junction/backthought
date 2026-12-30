@@ -31,7 +31,7 @@ const CEILINGS_MIB = {
   'import:recovery': 256,
   'search:passphrase': 256,
   'search:recovery': 192,
-  // A-70: timeline reads the index as search does. show parses an item (up to its first 8 MiB) as import and index
+  // A-70: timeline reads the index as search does. show parses an item (up to its first 8 MiB, or 4 of a calendar) as import and index
   // rebuild do, so it has their ceiling.
   'timeline:recovery': 192,
   'show:recovery': 256,
@@ -133,7 +133,7 @@ try {
   // Its own home: the later steps measure the same vault as before.
   const homeLarge = join(root, 'home-large');
   cpSync(homeRec, homeLarge, { recursive: true });
-  // A dense calendar just under the same 8 MiB, with markup in every event, is the most expensive type to parse and clean.
+  // A dense calendar of about 8 MiB (show parses the first 4), with markup in every event, is the most expensive type to parse and clean.
   const event = 'BEGIN:VEVENT\r\nUID:1\r\nDTSTART:20240310T100000Z\r\nSUMMARY:<b>s</b>\r\nDESCRIPTION:<p>a<br>b</p>\r\nEND:VEVENT\r\n';
   const denseCalendar = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:TEST ONLY dense\r\n${event.repeat(Math.floor(8_380_000 / event.length))}END:VCALENDAR\r\n`;
   const largeArchive = join(root, 'large.zip');
