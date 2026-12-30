@@ -93,3 +93,10 @@ cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, se
 - **Supported v1 platforms:** Windows 10/11 (x64 only; Windows on ARM64 is
   refused) and Linux (x86_64 with glibc 2.35 or later; musl and root installs
   are refused). macOS is deferred.
+
+## 5. Calendar times
+
+BackThought does not convert time zones. When a calendar gives a time with a zone name
+(`America/Chicago`) or with no zone, `backthought show` prints the local time as the calendar
+holds it. The item date of that calendar, its place in the timeline and the date filters read
+the same time as UTC, so they can be off by some hours, and near midnight by one day.

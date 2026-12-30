@@ -159,7 +159,9 @@ backthought show 42
 The timeline shows 50 items at a time and then prints the `--before` value for the next page.
 `--undated` also lists items without a date, at the end. `show` prints the readable text. It
 removes HTML from mail, calendar and contact items, and keeps a plain text item as it was written.
-An all-day calendar event shows its days, with the last day included.
+An all-day calendar event shows its days, with the last day included. A calendar time that ends in
+`Z` is UTC; any other is the local time that the calendar holds, with its time zone when it names one.
+The timeline and the date filters still [read such a time as UTC](LIMITS.md#5-calendar-times).
 For a very large item it prints the first part and says so.
 
 **For scripts:** add `--json`. In v0.1 the JSON field `date` was the import date; it is now the

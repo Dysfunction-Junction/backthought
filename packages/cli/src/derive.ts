@@ -166,14 +166,26 @@ function lastDay(ev: ParsedCalendarEvent): string {
   return first !== undefined && day < first ? first : day;
 }
 
+/** A local time without the Z that would make it an instant, and its zone name when there is one. */
+const localTime = (value: string, zone: string) => value.replace(/Z$/u, '') + (zone ? ` (${zone})` : '');
+
 /**
- * One event's lines. The calendar name is rendered once per item, at the top, not per event. `days` (display only,
- * A-70) writes an all-day date as a day. The indexed text never does: that would need a new `DERIVER_VERSION`.
+ * One event's lines. The calendar name is rendered once per item, at the top, not per event. `shown` (display only,
+ * A-70) writes an all-day date as a day, and a time without a UTC offset as local time. The indexed text never does: that would need a new `DERIVER_VERSION`.
  */
-function eventText(ev: ParsedCalendarEvent, days: boolean): string {
+function eventText(ev: ParsedCalendarEvent, shown: boolean): string {
   const lines = [`Event: ${ev.summary ?? '(untitled event)'}`];
-  if (ev.dtstart) lines.push(`Start: ${days && ev.startsAllDay ? ev.dtstart.slice(0, 10) : ev.dtstart}`);
-  if (ev.dtend) lines.push(`End: ${days && ev.endsAllDay ? lastDay(ev) : ev.dtend}`);
+  let { dtstart, dtend } = ev;
+  if (shown && dtstart) {
+    if (ev.startsAllDay) dtstart = dtstart.slice(0, 10);
+    else if (ev.startZone !== undefined) dtstart = localTime(dtstart, ev.startZone);
+  }
+  if (shown && dtend) {
+    if (ev.endsAllDay) dtend = lastDay(ev);
+    else if (ev.endZone !== undefined) dtend = localTime(dtend, ev.endZone);
+  }
+  if (dtstart) lines.push(`Start: ${dtstart}`);
+  if (dtend) lines.push(`End: ${dtend}`);
   if (ev.location) lines.push(`Location: ${ev.location}`);
   if (ev.organizer) lines.push(`Organizer: ${person(ev.organizer)}`);
   if (ev.attendees.length > 0) lines.push(`Attendees: ${ev.attendees.map(person).join(', ')}`);
@@ -256,9 +268,9 @@ export function itemTitle(stored: string | null, mime: string | null, head: stri
   return oneLine(shownText(mime, title), MAX_TITLE_CHARS) || null;
 }
 
-/** Render the item's text into `budget`. False when its type has no text deriver. A parse failure adds no text. `days`: see `eventText`. */
+/** Render the item's text into `budget`. False when its type has no text deriver. A parse failure adds no text. `shown`: see `eventText`. */
 function renderItem(
-  parsers: Parsers, mime: string | null, bytes: Buffer, truncated: boolean, budget: TextBudget, days = false,
+  parsers: Parsers, mime: string | null, bytes: Buffer, truncated: boolean, budget: TextBudget, shown = false,
 ): boolean {
   const type = (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();
   if (!['message/rfc822', 'text/vcard', 'text/calendar', 'text/plain'].includes(type)) return false;
@@ -286,7 +298,7 @@ function renderItem(
       if (calendar.calendarName) budget.add(`Calendar: ${calendar.calendarName}\n\n`);
       calendar.events.forEach((ev, i) => {
         if (budget.full) budget.cut = true;
-        else budget.add((i > 0 ? '\n\n' : '') + eventText(ev, days));
+        else budget.add((i > 0 ? '\n\n' : '') + eventText(ev, shown));
       });
     } else {
       budget.add(new TextDecoder().decode(bytes));

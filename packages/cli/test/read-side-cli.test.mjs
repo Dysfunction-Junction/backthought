@@ -249,6 +249,41 @@ test('show writes an all-day event as days, with the last day included; timed ev
   ].join('\n'));
 });
 
+const ZONES = [
+  'BEGIN:VCALENDAR', 'X-WR-CALNAME:Zones', 'BEGIN:VEVENT', 'SUMMARY:Zoned brimquastle', 'DTSTART;TZID=America/Chicago:20261222T090000',
+  'DTEND;TZID=America/New_York:20261222T113000', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:Floating', 'DTSTART:20261222T090000', 'DTEND:20261222T100000', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:Instant', 'DTSTART:20261222T090000Z', 'DTEND:20261222T040000-0600', 'END:VEVENT',
+  'BEGIN:VEVENT', `SUMMARY:Long name`, `DTSTART;TZID=${'z'.repeat(65)}:20261222T090000`, 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:UTC', 'DTSTART;TZID=Etc/UTC:20261222T090000', 'END:VEVENT', 'END:VCALENDAR', '',
+].join('\r\n');
+
+test('show writes a time with a zone name or without any zone as wall-clock time; the item date is still read as UTC', async t => {
+  const h = await home(t);
+  await h.add('zones.zip', [['Takeout/Calendar/zones.ics', ZONES]]);
+  const [hit] = (await h.json(['search', 'brimquastle'])).results;
+  const shown = await h.json(['show', hit.itemId]);
+  assert.equal(shown.text, [
+    'Calendar: Zones', '', 'Event: Zoned brimquastle', 'Start: 2026-12-22T09:00:00 (America/Chicago)', 'End: 2026-12-22T11:30:00 (America/New_York)', '',
+    'Event: Floating', 'Start: 2026-12-22T09:00:00', 'End: 2026-12-22T10:00:00', '',
+    'Event: Instant', 'Start: 2026-12-22T09:00:00Z', 'End: 2026-12-22T10:00:00Z', '',
+    'Event: Long name', 'Start: 2026-12-22T09:00:00', '', 'Event: UTC', 'Start: 2026-12-22T09:00:00Z',
+  ].join('\n'));
+  assert.deepEqual([shown.itemDate, hit.itemDate], ['2026-12-22T09:00:00.000Z', '2026-12-22T09:00:00.000Z']);
+});
+
+test('the indexed text of times with and without a zone is the same as in v0.1', async () => {
+  // Checked against the code before the zone names were shown. If it changes, DERIVER_VERSION must change too.
+  const { version, derive: chunks } = await loadProjection();
+  assert.equal(version, 2);
+  assert.deepEqual([...chunks({ mime: 'text/calendar' }, [Buffer.from(ZONES)])], [[
+    'Calendar: Zones', '', 'Event: Zoned brimquastle', 'Start: 2026-12-22T09:00:00Z', 'End: 2026-12-22T11:30:00Z', '',
+    'Event: Floating', 'Start: 2026-12-22T09:00:00Z', 'End: 2026-12-22T10:00:00Z', '',
+    'Event: Instant', 'Start: 2026-12-22T09:00:00Z', 'End: 2026-12-22T10:00:00Z', '',
+    'Event: Long name', 'Start: 2026-12-22T09:00:00Z', '', 'Event: UTC', 'Start: 2026-12-22T09:00:00Z',
+  ].join('\n')]);
+});
+
 test('the indexed text of an all-day event is the same as in v0.1, with the same deriver version', async () => {
   // This text was checked against the code before the all-day change. If it changes, DERIVER_VERSION must change too.
   const { version, derive: chunks } = await loadProjection();
