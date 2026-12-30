@@ -21,6 +21,7 @@ import { matchIdentifiers } from '../../scripts/check-identifiers.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ISS_TEMPLATE = join(REPO_ROOT, 'packaging', 'windows', 'backthought.iss');
+const ICON = join(REPO_ROOT, 'packaging', 'windows', 'backthought.ico');
 const WIN_RESERVED_NAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu;
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/u;
 
@@ -175,7 +176,7 @@ function main() {
     assert.equal(nodeSha, winSpec.binarySha256, 'Staged node.exe SHA-256 mismatch against runtime pin');
     verifyWindowsAuthenticode(nodeExePath, winSpec.authenticodeSubject);
 
-    // The only generated file: the launcher shim for PATH and shortcuts. `wx` refuses to replace a verified file.
+    // The only added files: the launcher shim for PATH and shortcuts, and the icon. `wx` refuses to replace a verified file.
     const binDir = join(stageDir, 'bin');
     mkdirSync(binDir, { recursive: true });
     const shimBody = [
@@ -189,6 +190,7 @@ function main() {
     scanTextForIdentifiers('packaging/windows/backthought.iss', readFileSync(ISS_TEMPLATE, 'utf8'));
 
     writeFileSync(join(binDir, 'backthought.cmd'), shimBody, { encoding: 'utf8', flag: 'wx' });
+    writeFileSync(join(binDir, 'backthought.ico'), readFileSync(ICON), { flag: 'wx' });
 
     const compileOut = join(work, 'out');
     mkdirSync(compileOut, { recursive: true });

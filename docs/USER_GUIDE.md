@@ -42,8 +42,10 @@ run the standard Windows installation wizard:
 - Extracts the exact unmodified OpenJS-signed `node.exe`, app files, and native
   encrypted-index module as normal files on disk (never downloads anything from
   the internet).
-- Adds a **BackThought** Start Menu shortcut that opens **BackThought Setup** in
-  your browser, offers an optional checkbox to launch setup right away, and
+- Adds a **BackThought** icon to your desktop and to the Start Menu. Both open
+  **BackThought Setup** in your browser. The desktop icon is optional: clear
+  "Create a desktop shortcut" during setup if you do not want it.
+- Offers an optional checkbox to launch setup right away, and
   optionally adds `<install folder>\bin` to your user `PATH` (preserving every
   other entry and leaving system `PATH` untouched).
 - Uninstall cleanly from **Windows Settings -> Apps -> Installed apps**.
@@ -55,7 +57,7 @@ Windows SmartScreen will display an "Unknown publisher" prompt ("More info" ->
 "Run anyway").
 
 *If you already installed with `install.ps1`:* Both installations can stay. They
-use separate folders and share your vault. The Start Menu shortcut opens the
+use separate folders and share your vault. The BackThought shortcuts open the
 wizard installation, but a terminal may keep running the older one until you run
 `install.ps1 -Uninstall`.
 
@@ -238,7 +240,7 @@ second-copy drive so old keys are replaced there too.
   - Linux: `sh ./install.sh --uninstall`
 
   Uninstall removes only installed BackThought files and the BackThought
-  launcher/Start Menu shortcut/PATH entry. Your vault folder and configuration
+  launcher/shortcuts/PATH entry. Your vault folder and configuration
   folder are left untouched.
 
 ## 8. Troubleshooting

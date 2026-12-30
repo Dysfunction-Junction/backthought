@@ -53,13 +53,16 @@ ChangesEnvironment=yes
 CloseApplications=yes
 RestartIfNeededByRun=no
 UninstallDisplayName=BackThought
+; Drawn in backthought.svg.
+SetupIconFile=backthought.ico
+UninstallDisplayIcon={app}\bin\backthought.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "addtopath"; Description: "Add BackThought command-line tool to your user PATH"
-Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+Name: "desktopicon"; Description: "Create a desktop shortcut"
 
 [Files]
 ; The new file list, readable by [Code] before anything is copied.
@@ -67,8 +70,8 @@ Source: "{#MySourceDir}\MANIFEST.sha256"; Flags: dontcopy
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\BackThought"; Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; Comment: "Open BackThought setup in your browser"
-Name: "{userdesktop}\BackThought"; Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; Comment: "Open BackThought setup in your browser"; Tasks: desktopicon
+Name: "{userprograms}\BackThought"; Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; IconFilename: "{app}\bin\backthought.ico"; Comment: "Open BackThought setup in your browser"
+Name: "{userdesktop}\BackThought"; Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; IconFilename: "{app}\bin\backthought.ico"; Comment: "Open BackThought setup in your browser"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\bin\backthought.cmd"; Parameters: "wizard"; WorkingDir: "{%USERPROFILE}"; Description: "Launch BackThought Setup in your browser"; Flags: nowait postinstall skipifsilent shellexec
@@ -81,8 +84,9 @@ const
   OwnedPathValue = 'OwnedPathEntry';
   EnvironmentKey = 'Environment';
   ManifestName = 'MANIFEST.sha256';
-  // The one wizard-generated file that is not listed in the manifest (build-installer.mjs).
+  // The files that build-installer.mjs adds to the bundle. The manifest does not list them.
   GeneratedLauncher = 'bin/backthought.cmd';
+  GeneratedIcon = 'bin/backthought.ico';
   AttrReparsePoint = $400;
   VaultNote = 'Your vault is not affected.';
 
@@ -504,7 +508,7 @@ begin
   for I := 0 to OldManifest.Count - 1 do
   begin
     RelPath := OldManifest[I];
-    if (NewManifest.IndexOf(RelPath) >= 0) or (RelPath = GeneratedLauncher) or (RelPath = LowerCase(ManifestName)) then
+    if (NewManifest.IndexOf(RelPath) >= 0) or (RelPath = GeneratedLauncher) or (RelPath = GeneratedIcon) or (RelPath = LowerCase(ManifestName)) then
       Continue;
     FileName := ManifestPathToFile(AppDir, RelPath);
     if not FileExists(FileName) then

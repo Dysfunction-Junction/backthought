@@ -1,6 +1,6 @@
 // End-to-end verification of the double-clickable BackThought Windows installation wizard (.exe) (D-27).
 // Tests silent install on a path with spaces + Unicode, MANIFEST + node.exe Authenticode verification,
-// Start Menu shortcut, Apps & Features uninstall registry entry, HKCU Path REG_EXPAND_SZ preservation,
+// Start Menu and desktop shortcuts with their icon, Apps & Features uninstall registry entry, HKCU Path REG_EXPAND_SZ preservation,
 // hostile PATH / NODE_OPTIONS resilience, init-inside-install-root refusal, check/init/import/search/wizard,
 // and vault-preserving silent uninstall.
 //
@@ -19,8 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { packZip } from '../bundle/archive-codec.mjs';
 import { loadRuntimePin, sha256File, verifyWindowsAuthenticode } from '../node/fetch-runtime.mjs';
 import {
-  MACHINE_ENVIRONMENT_KEY, pathText, readRawPath, readUninstallEntry, requireCiRunner, runLauncher, runPs,
-  startMenuShortcut, textPath, uninstallWizard, verifyInstalledManifest, writeRawUserPath,
+  desktopFolder, MACHINE_ENVIRONMENT_KEY, pathText, readIconImages, readRawPath, readShortcut, readUninstallEntry,
+  requireCiRunner, runLauncher, startMenuShortcut, textPath, uninstallWizard, verifyInstalledManifest, writeRawUserPath,
 } from './wizard-test-lib.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -32,15 +32,6 @@ function parseArgs(argv) {
     else throw new Error(`Unknown argument: ${argv[i]}`);
   }
   return opts;
-}
-
-function readShortcut(lnkPath) {
-  // Shell.Application reads Unicode targets; WScript.Shell turns characters outside the ANSI code page into "?".
-  return JSON.parse(runPs([
-    '$folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $env:BT_TEST_LNK))',
-    '$link = $folder.ParseName((Split-Path -Leaf $env:BT_TEST_LNK)).GetLink',
-    '[Console]::Out.Write((@{ target = [string]$link.Path; args = [string]$link.Arguments } | ConvertTo-Json -Compress))',
-  ], { BT_TEST_LNK: lnkPath }));
 }
 
 function hashDirectoryTree(root) {
@@ -166,17 +157,31 @@ async function main() {
     assert(existsSync(launcher), `Missing ${launcher}`);
     assert(existsSync(uninstaller), `Missing ${uninstaller}`);
 
-    // 3. Verify Start Menu shortcut.
-    assert(existsSync(startMenuShortcut), `Missing Start Menu shortcut: ${startMenuShortcut}`);
-    const sc = readShortcut(startMenuShortcut);
-    assert.equal(sc.target.toLowerCase(), launcher.toLowerCase(), `Unexpected shortcut target: ${sc.target}`);
-    assert.equal(sc.args, 'wizard', `Unexpected shortcut args: ${sc.args}`);
+    // 3. Verify the icon and both shortcuts (the desktop shortcut is on by default).
+    const icon = join(installDir, 'bin', 'backthought.ico');
+    const sourceIcon = join(REPO_ROOT, 'packaging', 'windows', 'backthought.ico');
+    assert.equal(sha256File(icon), sha256File(sourceIcon), 'Installed icon differs from the repository icon');
+    const iconImages = readIconImages(sourceIcon);
+    assert.deepEqual(iconImages.map(image => image.size), [16, 24, 32, 48, 64, 128, 256]);
+    const setupBytes = readFileSync(setupExe);
+    for (const { size, data } of iconImages) assert(setupBytes.includes(data), `The setup exe does not carry the ${size} px icon`);
+    const desktopShortcut = join(desktopFolder(), 'BackThought.lnk');
+    for (const shortcut of [startMenuShortcut, desktopShortcut]) {
+      assert(existsSync(shortcut), `Missing shortcut: ${shortcut}`);
+      const sc = readShortcut(shortcut);
+      assert.equal(sc.target.toLowerCase(), launcher.toLowerCase(), `Unexpected target of ${shortcut}`);
+      assert.equal(sc.args, 'wizard', `Unexpected arguments of ${shortcut}`);
+      assert.equal(sc.icon.toLowerCase(), icon.toLowerCase(), `Unexpected icon of ${shortcut}`);
+      assert.equal(sc.iconIndex, 0);
+    }
 
     // 4. Verify Apps & Features uninstall registry entry.
     const regEntry = readUninstallEntry();
     assert(regEntry, `Missing Uninstall registry entry: HKCU`);
     assert.equal(regEntry.DisplayName, 'BackThought', `Unexpected DisplayName: ${regEntry.DisplayName}`);
     assert.equal(regEntry.DisplayVersion, version, `Unexpected DisplayVersion: ${regEntry.DisplayVersion}`);
+
+    assert.equal(regEntry.DisplayIcon.toLowerCase(), icon.toLowerCase(), `Unexpected DisplayIcon: ${regEntry.DisplayIcon}`);
 
     // 5. Verify HKCU Path preserves %VAR% as REG_EXPAND_SZ and adds <installDir>\bin; HKLM untouched.
     assert.deepEqual(readRawPath(), textPath(`${seededUserPath};${join(installDir, 'bin')}`), 'Install must append exactly one HKCU Path entry');
@@ -222,7 +227,9 @@ async function main() {
     await uninstallWizard(installDir);
     assert(!existsSync(launcher), 'Uninstall must remove bin\\backthought.cmd');
     assert(!existsSync(installedNode), 'Uninstall must remove runtime\\node.exe');
-    assert(!existsSync(startMenuShortcut), 'Uninstall must remove Start Menu shortcut');
+    assert(!existsSync(icon), 'Uninstall must remove the icon');
+    assert(!existsSync(startMenuShortcut), 'Uninstall must remove the Start Menu shortcut');
+    assert(!existsSync(desktopShortcut), 'Uninstall must remove the desktop shortcut');
 
     assert.deepEqual(readRawPath(), textPath(seededUserPath), 'Uninstall must restore HKCU Path byte for byte');
 

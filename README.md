@@ -35,7 +35,7 @@ nothing stays running in the background.
 ## Tested platforms (v1)
 
 - **Windows 10/11 (x64 only):** Double-clickable per-user installation wizard
-  (`BackThought-<version>-win32-x64-setup.exe`, no administrator rights, Start Menu shortcut,
+  (`BackThought-<version>-win32-x64-setup.exe`, no administrator rights, desktop icon and Start Menu shortcut,
   clean Windows Settings -> Apps uninstall that never deletes your vault), plus optional
   portable zip bundle + local `install.ps1` (PowerShell 5.1+). The two use separate folders
   and can be installed side by side. Windows on ARM64 is refused.

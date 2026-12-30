@@ -417,7 +417,7 @@ jobs:
 
           ## 2. Install
 
-          - **Windows, setup wizard (x64, recommended):** double-click \`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`. It installs per-user without an admin prompt, adds a **BackThought** Start Menu shortcut, and uninstalls from Windows Settings -> Apps without deleting your vault. Until SignPath Foundation code signing is active, Windows SmartScreen shows an "Unknown publisher" prompt ("More info" -> "Run anyway").
+          - **Windows, setup wizard (x64, recommended):** double-click \`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`. It installs per-user without an admin prompt, adds a **BackThought** icon to the desktop (optional) and the Start Menu, and uninstalls from Windows Settings -> Apps without deleting your vault. Until SignPath Foundation code signing is active, Windows SmartScreen shows an "Unknown publisher" prompt ("More info" -> "Run anyway").
           - **Windows, portable (x64, per-user, no admin):** with the zip and \`install.ps1\` in the same folder, run \`powershell -ExecutionPolicy Bypass -File .\install.ps1\`
           - **Linux (x86_64, glibc 2.35+, non-root):** with the tar.gz and \`install.sh\` in the same folder, run \`sh ./install.sh\`
 

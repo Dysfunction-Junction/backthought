@@ -15,6 +15,34 @@ export const MACHINE_ENVIRONMENT_KEY = 'SYSTEM\\CurrentControlSet\\Control\\Sess
 
 export const startMenuShortcut = join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'BackThought.lnk');
 
+/** The real desktop folder, which can be redirected (for example into OneDrive). */
+export function desktopFolder() {
+  return runPs(['[Console]::Out.Write([Environment]::GetFolderPath("DesktopDirectory"))']);
+}
+
+/** Target, arguments and icon file of a shortcut. */
+export function readShortcut(lnkPath) {
+  // Shell.Application reads Unicode targets; WScript.Shell turns characters outside the ANSI code page into "?".
+  return JSON.parse(runPs([
+    '$folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $env:BT_TEST_LNK))',
+    '$link = $folder.ParseName((Split-Path -Leaf $env:BT_TEST_LNK)).GetLink',
+    '$icon = ""; $index = $link.GetIconLocation([ref]$icon)',
+    '[Console]::Out.Write((@{ target = [string]$link.Path; args = [string]$link.Arguments; icon = [string]$icon; iconIndex = [int]$index } | ConvertTo-Json -Compress))',
+  ], { BT_TEST_LNK: lnkPath }));
+}
+
+/** The images of an .ico file, as they are also stored in the resources of an exe. */
+export function readIconImages(icoPath) {
+  const bytes = readFileSync(icoPath);
+  const images = [];
+  for (let i = 0; i < bytes.readUInt16LE(4); i++) {
+    const at = 6 + i * 16;
+    const start = bytes.readUInt32LE(at + 12);
+    images.push({ size: bytes[at] || 256, data: bytes.subarray(start, start + bytes.readUInt32LE(at + 8)) });
+  }
+  return images;
+}
+
 export function requireCiRunner() {
   assert.equal(process.platform, 'win32', 'The setup wizard tests must run on Windows');
   assert.equal(process.env.GITHUB_ACTIONS, 'true',
@@ -43,7 +71,7 @@ function readUserRegistryStrings(subkey, names) {
 
 /** The Apps & Features entry, or null when BackThought is not registered. */
 export function readUninstallEntry() {
-  return readUserRegistryStrings(UNINSTALL_KEY, ['DisplayName', 'DisplayVersion', 'InstallLocation', 'UninstallString']);
+  return readUserRegistryStrings(UNINSTALL_KEY, ['DisplayName', 'DisplayVersion', 'InstallLocation', 'UninstallString', 'DisplayIcon']);
 }
 
 export function writeDisplayVersion(version) {
