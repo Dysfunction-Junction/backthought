@@ -7,7 +7,7 @@
 // Usage:
 //   node packaging/windows/test-windows-wizard.mjs --assets-dir <dir> --version <ver>
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
@@ -18,10 +18,12 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { packZip } from '../bundle/archive-codec.mjs';
 import { loadRuntimePin, sha256File, verifyWindowsAuthenticode } from '../node/fetch-runtime.mjs';
+import {
+  MACHINE_ENVIRONMENT_KEY, pathText, readRawPath, readUninstallEntry, requireCiRunner, runLauncher, runPs,
+  startMenuShortcut, textPath, uninstallWizard, verifyInstalledManifest, writeRawUserPath,
+} from './wizard-test-lib.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const UNINSTALL_REG_SUBKEY = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{7E4B2F91-6C38-4A5D-9E12-8A4C7B3D5E6F}_is1';
-
 function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
@@ -32,73 +34,12 @@ function parseArgs(argv) {
   return opts;
 }
 
-function psExe() {
-  const sysRoot = process.env.SystemRoot || process.env.WINDIR;
-  return join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-}
-
-function runPsJson(script, extraEnv = {}) {
-  const out = execFileSync(psExe(), ['-NoProfile', '-NonInteractive', '-Command', script], {
-    env: { ...process.env, ...extraEnv },
-    encoding: 'utf8',
-    windowsHide: true,
-  });
-  return out.trim() ? JSON.parse(out.trim()) : null;
-}
-
-function readWindowsRegPath(hive, subkey) {
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    `$k = [Microsoft.Win32.Registry]::${hive}.OpenSubKey('${subkey}', $false)`,
-    'try {',
-    '  $val = [string]$k.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)',
-    '  $kind = if ($null -ne $k.GetValue("Path")) { $k.GetValueKind("Path").ToString() } else { "None" }',
-    '  [Console]::Out.Write((@{ value = $val; kind = $kind } | ConvertTo-Json -Compress))',
-    '} finally { $k.Dispose() }',
-  ].join('; ');
-  return runPsJson(script);
-}
-
-function writeWindowsUserPath(rawValue) {
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)',
-    'try { $k.SetValue("Path", $env:BT_TEST_RESTORE_PATH, [Microsoft.Win32.RegistryValueKind]::ExpandString) } finally { $k.Dispose() }',
-  ].join('; ');
-  execFileSync(psExe(), ['-NoProfile', '-NonInteractive', '-Command', script], {
-    env: { ...process.env, BT_TEST_RESTORE_PATH: rawValue },
-    windowsHide: true,
-  });
-}
-
-function readUninstallEntry() {
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    `$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('${UNINSTALL_REG_SUBKEY}', $false)`,
-    'if ($null -eq $k) { [Console]::Out.Write("null"); exit 0 }',
-    'try {',
-    '  [Console]::Out.Write((@{',
-    '    displayName = [string]$k.GetValue("DisplayName", "")',
-    '    displayVersion = [string]$k.GetValue("DisplayVersion", "")',
-    '    installLocation = [string]$k.GetValue("InstallLocation", "")',
-    '    uninstallString = [string]$k.GetValue("UninstallString", "")',
-    '  } | ConvertTo-Json -Compress))',
-    '} finally { $k.Dispose() }',
-  ].join('; ');
-  return runPsJson(script);
-}
-
 function readShortcut(lnkPath) {
-  const script = [
-    '$ErrorActionPreference = "Stop"',
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  return JSON.parse(runPs([
     '$ws = New-Object -ComObject WScript.Shell',
     '$sc = $ws.CreateShortcut($env:BT_TEST_LNK)',
     '[Console]::Out.Write((@{ target = [string]$sc.TargetPath; args = [string]$sc.Arguments } | ConvertTo-Json -Compress))',
-  ].join('; ');
-  return runPsJson(script, { BT_TEST_LNK: lnkPath });
+  ], { BT_TEST_LNK: lnkPath }));
 }
 
 function hashDirectoryTree(root) {
@@ -144,19 +85,6 @@ function makeTinyTakeoutZip(outPath) {
   ]));
 }
 
-function runLauncher(launcher, args, env, stdinText) {
-  const cmdExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
-  const quoted = [launcher, ...args].map(a => `"${a}"`).join(' ');
-  return spawnSync(cmdExe, ['/d', '/s', '/c', `"${quoted}"`], {
-    env,
-    input: stdinText,
-    encoding: 'utf8',
-    windowsHide: true,
-    windowsVerbatimArguments: true,
-    timeout: 120_000,
-  });
-}
-
 async function resolveWizardUrl(child, timeoutMs = 15_000) {
   return await new Promise((resolvePromise) => {
     let settled = false;
@@ -179,27 +107,8 @@ async function resolveWizardUrl(child, timeoutMs = 15_000) {
   });
 }
 
-function verifyInstalledManifest(installDir) {
-  const manifestPath = join(installDir, 'MANIFEST.sha256');
-  assert(existsSync(manifestPath), `Missing ${manifestPath}`);
-  const lines = readFileSync(manifestPath, 'utf8').split(/\r?\n/u).filter(Boolean);
-  assert(lines.length > 0, 'Installed MANIFEST.sha256 is empty');
-  for (const line of lines) {
-    const m = /^([0-9a-f]{64})  (.+)$/u.exec(line);
-    assert(m, `Malformed MANIFEST.sha256 line: ${line}`);
-    const [, expectedSha, relPath] = m;
-    const abs = join(installDir, ...relPath.split('/'));
-    assert(existsSync(abs), `Installed file missing: ${relPath}`);
-    assert.equal(sha256File(abs), expectedSha, `Installed checksum mismatch for ${relPath}`);
-  }
-}
-
-async function sleep(ms) {
-  await new Promise(r => setTimeout(r, ms));
-}
-
 async function main() {
-  assert.equal(process.platform, 'win32', 'test-windows-wizard.mjs must run on Windows');
+  requireCiRunner();
   const opts = parseArgs(process.argv.slice(2));
   assert(opts.assetsDir && opts.version, 'Usage: node packaging/windows/test-windows-wizard.mjs --assets-dir <dir> --version <ver>');
 
@@ -210,15 +119,14 @@ async function main() {
 
   const pin = loadRuntimePin(REPO_ROOT);
   const winSpec = pin.platforms['win32-x64'];
-  const origUserPath = readWindowsRegPath('CurrentUser', 'Environment');
-  const origMachinePath = readWindowsRegPath('LocalMachine', 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment');
+  const origUserPath = readRawPath();
+  const origMachinePath = readRawPath('LocalMachine', MACHINE_ENVIRONMENT_KEY);
   const testVarToken = '%FOUNDRY_TEST_SENTINEL%\\bin';
   const work = mkdtempSync(join(tmpdir(), 'bt-win-wizard-test-'));
-  const startMenuLnk = join(process.env.APPDATA || '', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'BackThought.lnk');
 
   try {
-    const seededUserPath = origUserPath.value ? `${origUserPath.value};${testVarToken}` : testVarToken;
-    writeWindowsUserPath(seededUserPath);
+    const seededUserPath = origUserPath.kind === 'None' ? testVarToken : `${pathText(origUserPath)};${testVarToken}`;
+    writeRawUserPath(textPath(seededUserPath));
 
     const installDir = join(work, 'Wizard Install Élan 日本語');
     const fakeBin = join(work, 'fake-node-bin');
@@ -258,24 +166,20 @@ async function main() {
     assert(existsSync(uninstaller), `Missing ${uninstaller}`);
 
     // 3. Verify Start Menu shortcut.
-    assert(existsSync(startMenuLnk), `Missing Start Menu shortcut: ${startMenuLnk}`);
-    const sc = readShortcut(startMenuLnk);
+    assert(existsSync(startMenuShortcut), `Missing Start Menu shortcut: ${startMenuShortcut}`);
+    const sc = readShortcut(startMenuShortcut);
     assert.equal(sc.target.toLowerCase(), launcher.toLowerCase(), `Unexpected shortcut target: ${sc.target}`);
     assert.equal(sc.args, 'wizard', `Unexpected shortcut args: ${sc.args}`);
 
     // 4. Verify Apps & Features uninstall registry entry.
     const regEntry = readUninstallEntry();
-    assert(regEntry, `Missing Uninstall registry entry: HKCU\\${UNINSTALL_REG_SUBKEY}`);
-    assert.equal(regEntry.displayName, 'BackThought', `Unexpected DisplayName: ${regEntry.displayName}`);
-    assert.equal(regEntry.displayVersion, version, `Unexpected DisplayVersion: ${regEntry.displayVersion}`);
+    assert(regEntry, `Missing Uninstall registry entry: HKCU`);
+    assert.equal(regEntry.DisplayName, 'BackThought', `Unexpected DisplayName: ${regEntry.DisplayName}`);
+    assert.equal(regEntry.DisplayVersion, version, `Unexpected DisplayVersion: ${regEntry.DisplayVersion}`);
 
     // 5. Verify HKCU Path preserves %VAR% as REG_EXPAND_SZ and adds <installDir>\bin; HKLM untouched.
-    const afterUserPath = readWindowsRegPath('CurrentUser', 'Environment');
-    assert.equal(afterUserPath.kind, 'ExpandString', `Expected HKCU Path kind ExpandString, got ${afterUserPath.kind}`);
-    assert(afterUserPath.value.includes(testVarToken), 'HKCU Path lost unexpanded %VAR% entry');
-    assert(afterUserPath.value.toLowerCase().includes(join(installDir, 'bin').toLowerCase()), 'HKCU Path missing BackThought bin');
-    const afterMachinePath = readWindowsRegPath('LocalMachine', 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment');
-    assert.equal(afterMachinePath.value, origMachinePath.value, 'Machine PATH must never be modified');
+    assert.deepEqual(readRawPath(), textPath(`${seededUserPath};${join(installDir, 'bin')}`), 'Install must append exactly one HKCU Path entry');
+    assert.deepEqual(readRawPath('LocalMachine', MACHINE_ENVIRONMENT_KEY), origMachinePath, 'Machine PATH must never be modified');
 
     // 6. Verify hostile-env execution, unknown flag exit code, and flat install-root vault guard.
     const badUsage = runLauncher(launcher, ['--definitely-unknown-flag'], hostileEnv);
@@ -314,34 +218,19 @@ async function main() {
     writeFileSync(userKeep, 'keep-me\n', 'utf8');
     const vaultHashBefore = hashDirectoryTree(vaultDir);
 
-    const uninstRes = spawnSync(
-      uninstaller,
-      ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
-      { encoding: 'utf8', windowsHide: true, timeout: 120_000 },
-    );
-    assert.equal(uninstRes.status, 0, `unins000.exe failed (${uninstRes.status}): ${uninstRes.stderr}`);
-
-    // Inno Setup's uninstaller clones itself to temp to remove unins000.exe; poll up to 15 s.
-    const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline && (existsSync(uninstaller) || existsSync(launcher) || existsSync(installedNode))) {
-      await sleep(250);
-    }
+    await uninstallWizard(installDir);
     assert(!existsSync(launcher), 'Uninstall must remove bin\\backthought.cmd');
     assert(!existsSync(installedNode), 'Uninstall must remove runtime\\node.exe');
-    assert(!existsSync(startMenuLnk), 'Uninstall must remove Start Menu shortcut');
-    assert.equal(readUninstallEntry(), null, 'Uninstall must remove Apps & Features registry key');
+    assert(!existsSync(startMenuShortcut), 'Uninstall must remove Start Menu shortcut');
 
-    const pathAfterUninstall = readWindowsRegPath('CurrentUser', 'Environment');
-    assert.equal(pathAfterUninstall.kind, 'ExpandString', 'HKCU Path kind must remain ExpandString after uninstall');
-    assert(pathAfterUninstall.value.includes(testVarToken), 'Uninstall must preserve %VAR% entries in HKCU Path');
-    assert(!pathAfterUninstall.value.toLowerCase().includes(join(installDir, 'bin').toLowerCase()), 'Uninstall must remove BackThought bin from HKCU Path');
+    assert.deepEqual(readRawPath(), textPath(seededUserPath), 'Uninstall must restore HKCU Path byte for byte');
 
     assert(existsSync(userKeep), 'Uninstall must NEVER delete user files inside install dir');
     assert.equal(hashDirectoryTree(vaultDir), vaultHashBefore, 'Uninstall must leave vault hash byte-identical');
 
     console.log('Windows installation wizard (.exe) end-to-end tests passed.');
   } finally {
-    writeWindowsUserPath(origUserPath.value);
+    writeRawUserPath(origUserPath);
     rmSync(work, { recursive: true, force: true });
   }
 }

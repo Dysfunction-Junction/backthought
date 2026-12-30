@@ -202,7 +202,10 @@ jobs:
           path: assets
       - name: Verify SHA256SUMS before building Windows setup wizard
         shell: bash
-        run: (cd assets && sha256sum -c SHA256SUMS)
+        run: |
+          set -euo pipefail
+          (cd assets && sha256sum -c SHA256SUMS)
+          cp assets/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS.scanned"
       - name: Install pinned Inno Setup
         shell: pwsh
         run: |
@@ -234,23 +237,30 @@ jobs:
             --version $env:RELEASE_VERSION `
             --out-dir assets `
             --iscc $iscc
-      - name: Rebuild and verify combined SHA256SUMS
+      # The scanned files keep their original checksums: only the new setup exe gets a new line.
+      - name: Re-verify scanned files and append the setup exe checksum
         shell: bash
         run: |
           set -euo pipefail
-          (cd assets && sha256sum \
-            "BackThought-${RELEASE_VERSION}-win32-x64-setup.exe" \
-            "backthought-${RELEASE_VERSION}-linux-x64.tar.gz" \
-            "backthought-${RELEASE_VERSION}-win32-x64.zip" \
-            install.ps1 \
-            install.sh) > assets/SHA256SUMS
+          exe="BackThought-${RELEASE_VERSION}-win32-x64-setup.exe"
+          cmp assets/SHA256SUMS "$RUNNER_TEMP/SHA256SUMS.scanned"
           (cd assets && sha256sum -c SHA256SUMS)
+          hash="$(sha256sum "assets/$exe" | cut -c1-64)"
+          printf '%s  %s\n' "$hash" "$exe" >> assets/SHA256SUMS
+          (cd assets && sha256sum -c SHA256SUMS)
+          test "$(ls assets | wc -l)" -eq "$(( $(wc -l < assets/SHA256SUMS) + 1 ))"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets-final
           path: assets/*
           if-no-files-found: error
           retention-days: 7
+      # Needs Inno Setup for its 0.0.1 fixture, which is built outside assets and never uploaded.
+      - name: Test setup wizard upgrades, refusals, coexistence and PATH ownership
+        shell: pwsh
+        run: |
+          $iscc = Join-Path $env:RUNNER_TEMP 'inno\ISCC.exe'
+          node packaging/windows/test-windows-wizard-upgrade.mjs --assets-dir assets --version $env:RELEASE_VERSION --iscc $iscc
 
   test:
     needs: [meta, win-installer]
@@ -364,17 +374,17 @@ jobs:
 
           Offline personal databank: encrypted append-only vault, local full-text search, guided Google Takeout import, and tamper-evident offline second copies.
 
-          > **Windows 11 Smart App Control: untested and not supported in unsigned v0.1.0 (\`D-25\`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (\`O-2\`) moves to the first SignPath-signed build after public release.
+          > **Windows 11 Smart App Control: untested and not supported in unsigned builds (\`D-25\`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (\`O-2\`) moves to the first SignPath-signed build after public release.
 
-          ## Windows (recommended: double-click setup wizard)
+          ## 1. Download and verify
 
-          Download **\`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`** and double-click it to run the Windows installation wizard (per-user, no admin prompt, adds a **BackThought** Start Menu shortcut and clean uninstall in Windows Settings -> Apps that never deletes your vault).
+          BackThought installers **never download files from the internet**. Download the files for your platform and \`SHA256SUMS\` into the same folder:
 
-          *Note:* Until SignPath Foundation code signing is active, Windows SmartScreen will show an "Unknown publisher" prompt ("More info" -> "Run anyway").
+          - **Windows, setup wizard (recommended):** \`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`
+          - **Windows, portable:** \`backthought-${RELEASE_VERSION}-win32-x64.zip\` and \`install.ps1\`
+          - **Linux:** \`backthought-${RELEASE_VERSION}-linux-x64.tar.gz\` and \`install.sh\`
 
-          ## Verify before installing
-
-          BackThought installers **never download files from the internet**. Verify checksums and GitHub build provenance before running:
+          Before you run anything, check the checksums and the GitHub build provenance of your files:
 
           \`\`\`sh
           gh attestation verify BackThought-${RELEASE_VERSION}-win32-x64-setup.exe -R ${GITHUB_REPOSITORY}
@@ -382,12 +392,15 @@ jobs:
           gh attestation verify backthought-${RELEASE_VERSION}-linux-x64.tar.gz -R ${GITHUB_REPOSITORY}
           \`\`\`
 
-          - **Windows portable / CLI fallback (x64, per-user, no admin):** download \`backthought-${RELEASE_VERSION}-win32-x64.zip\` + \`install.ps1\` and run \`powershell -ExecutionPolicy Bypass -File .\install.ps1\`
-          - **Linux (x86_64, glibc 2.35+, non-root):** \`sh ./install.sh\`
-          - **SHA256SUMS:**
           \`\`\`text
           $(cat assets/SHA256SUMS)
           \`\`\`
+
+          ## 2. Install
+
+          - **Windows, setup wizard (x64, recommended):** double-click \`BackThought-${RELEASE_VERSION}-win32-x64-setup.exe\`. It installs per-user without an admin prompt, adds a **BackThought** Start Menu shortcut, and uninstalls from Windows Settings -> Apps without deleting your vault. Until SignPath Foundation code signing is active, Windows SmartScreen shows an "Unknown publisher" prompt ("More info" -> "Run anyway").
+          - **Windows, portable (x64, per-user, no admin):** with the zip and \`install.ps1\` in the same folder, run \`powershell -ExecutionPolicy Bypass -File .\install.ps1\`
+          - **Linux (x86_64, glibc 2.35+, non-root):** with the tar.gz and \`install.sh\` in the same folder, run \`sh ./install.sh\`
 
           ## Documentation
 

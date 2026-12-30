@@ -973,7 +973,11 @@ cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, se
   for release assets and npm provenance for the package.
 - Windows: per-user Inno Setup wizard (`BackThought-<ver>-win32-x64-setup.exe`, `D-27`)
   built in CI from the already-scanned directory bundle, plus portable zip and `install.ps1`
-  that verifies SHA-256 and installs per-user. WinGet packaging follows after the first
+  that verifies SHA-256 and installs per-user. The two share no files: the wizard installs
+  into `%LOCALAPPDATA%\Programs\BackThoughtApp` (or a new or empty folder the user picks) and
+  adds `<install folder>\bin` to the user `PATH`, and `install.ps1` keeps
+  `%LOCALAPPDATA%\Programs\BackThought`. The wizard refuses downgrades and folders or files it
+  does not own before it writes anything (`A-68`). WinGet packaging follows after the first
   wizard release and code signing. No MSIX in v1, because MSIX requires a signed package.
 - Linux: tarball plus `install.sh` into the user's home; `.deb` later. glibc-based
   distributions only in v1. The installer checks the platform, architecture and C library

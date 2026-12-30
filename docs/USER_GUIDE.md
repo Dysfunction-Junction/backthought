@@ -10,15 +10,21 @@ and does not protect against.
 ## 1. Install and verify
 
 BackThought installers **never download files from the internet**. Download the
-platform archive, the matching installer script, and `SHA256SUMS` from the
-release page into the same folder, then verify origin and integrity:
+files for your platform and `SHA256SUMS` from the release page into the same
+folder:
 
-- **Integrity:** Check the archive and installer against `SHA256SUMS`. Each
-  released installer also embeds the expected SHA-256 of its matching archive
-  and refuses to extract if even one byte differs.
-- **Origin (build provenance):** On published releases, verify the archive with:
+- **Windows, setup wizard:** `BackThought-<version>-win32-x64-setup.exe`
+- **Windows, portable:** `backthought-<version>-win32-x64.zip` and `install.ps1`
+- **Linux:** `backthought-<version>-linux-x64.tar.gz` and `install.sh`
+
+Verify integrity and origin before you run anything:
+
+- **Integrity:** Check your files against `SHA256SUMS`. Each released
+  `install.ps1` and `install.sh` also embeds the expected SHA-256 of its
+  matching archive and refuses to extract if even one byte differs.
+- **Origin (build provenance):** Verify each file you downloaded, for example:
   ```sh
-  gh attestation verify backthought-0.1.0-win32-x64.zip -R Dysfunction-Junction/backthought
+  gh attestation verify BackThought-<version>-win32-x64-setup.exe -R Dysfunction-Junction/backthought
   ```
   A checksum proves the file was not modified after download; build provenance
   attestation proves which repository and workflow built it.
@@ -27,34 +33,36 @@ release page into the same folder, then verify origin and integrity:
 
 #### Recommended: Double-clickable installation wizard
 
-Download `BackThought-<version>-win32-x64-setup.exe` from the release page and
-double-click it to run the standard Windows installation wizard:
+After you verify `BackThought-<version>-win32-x64-setup.exe`, double-click it to
+run the standard Windows installation wizard:
 
-- Installs per-user into `%LOCALAPPDATA%\Programs\BackThought` (or a folder you
-  choose) with **no administrator prompt (UAC)**.
+- Installs per-user into `%LOCALAPPDATA%\Programs\BackThoughtApp` (or a new or
+  empty folder you choose) with **no administrator prompt (UAC)**. It refuses a
+  folder that already holds other files, so it cannot overwrite them.
 - Extracts the exact unmodified OpenJS-signed `node.exe`, app files, and native
   encrypted-index module as normal files on disk (never downloads anything from
   the internet).
 - Adds a **BackThought** Start Menu shortcut that opens **BackThought Setup** in
   your browser, offers an optional checkbox to launch setup right away, and
-  optionally adds `%LOCALAPPDATA%\Programs\BackThought\bin` to your user `PATH`
-  (preserving existing `%VAR%` entries and leaving system `PATH` untouched).
+  optionally adds `<install folder>\bin` to your user `PATH` (preserving every
+  other entry and leaving system `PATH` untouched).
 - Uninstall cleanly from **Windows Settings -> Apps -> Installed apps**.
   Uninstall removes only installed program files and never deletes your vault
   folder or configuration folder.
 
 *Unsigned build note:* Until SignPath Foundation code signing is active,
 Windows SmartScreen will display an "Unknown publisher" prompt ("More info" ->
-"Run anyway"). You can verify build provenance first with:
+"Run anyway").
 
-```sh
-gh attestation verify BackThought-<version>-win32-x64-setup.exe -R Dysfunction-Junction/backthought
-```
+*If you already installed with `install.ps1`:* Both installations can stay. They
+use separate folders and share your vault. The Start Menu shortcut opens the
+wizard installation, but a terminal may keep running the older one until you run
+`install.ps1 -Uninstall`.
 
 #### Portable / PowerShell fallback
 
-Place `backthought-<version>-win32-x64.zip` and `install.ps1` in the same folder
-and run:
+With the verified `backthought-<version>-win32-x64.zip` and `install.ps1` in the
+same folder, run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -65,14 +73,14 @@ places the `backthought` launcher in `%LOCALAPPDATA%\Programs\BackThought\bin\`,
 adds that folder to your user `PATH` (without modifying the system `PATH` or
 expanding existing `%VAR%` entries). Open a new terminal and run `backthought check`.
 
-> **Windows 11 Smart App Control: untested and not supported in unsigned v0.1.0 (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.
+> **Windows 11 Smart App Control: untested and not supported in unsigned builds (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.
 
 WinGet packaging follows after the first Inno Setup wizard release and code signing.
 
 ### Linux (x86_64, glibc 2.35+, per-user, never run as root)
 
-Place `backthought-<version>-linux-x64.tar.gz` and `install.sh` in the same folder
-and run:
+With the verified `backthought-<version>-linux-x64.tar.gz` and `install.sh` in the
+same folder, run:
 
 ```sh
 sh ./install.sh
@@ -208,14 +216,22 @@ second-copy drive so old keys are replaced there too.
 
 ## 7. Upgrade and uninstall
 
-- **Upgrade:** Download the new archive and its matching `install.ps1` /
-  `install.sh` and run the installer again. The installer verifies the new
+- **Upgrade (Windows setup wizard):** Download, verify and run the new setup
+  `.exe`. It upgrades in the same folder and removes program files that the new
+  version no longer uses. Files that you added yourself stay. If one of them has
+  the name of a new program file, setup stops before it changes anything and
+  names the file.
+- **Upgrade (`install.ps1` / `install.sh`):** Download the new archive and its
+  matching script and run the installer again. The installer verifies the new
   archive and stages a `backthought check` before switching the active launcher; if
   anything fails, your previous version keeps working.
-- **Downgrade:** Refused by default. Pass `-AllowDowngrade` (Windows) or
-  `--allow-downgrade` (Linux) only if you intentionally need an older version;
-  an older binary will still refuse a vault or index written with a newer
-  format.
+- **Downgrade:** Refused by default. With the setup wizard, uninstall BackThought
+  first, then run the older setup `.exe`; your vault is not touched. With the
+  scripts, pass `-AllowDowngrade` (Windows) or `--allow-downgrade` (Linux) only if
+  you intentionally need an older version. An older binary will still refuse a
+  vault or index written with a newer format.
+- **Move the Windows wizard installation:** Uninstall it first, then install into
+  the new folder.
 - **Uninstall:**
   - Windows (setup wizard): **Windows Settings -> Apps -> Installed apps -> BackThought -> Uninstall**
   - Windows (portable `install.ps1`): `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall`
