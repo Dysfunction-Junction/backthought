@@ -505,3 +505,29 @@ test('A-70: a calendar date without a time is marked, and only there; derived re
   assert.equal(derived[0].text, `Event: x\nStart: ${day}`);
   assert.ok(!JSON.stringify(derived).includes('AllDay'));
 });
+
+test('A-70: a calendar time without a UTC offset is marked with its zone name; values and derived records stay the same', async () => {
+  const at = '2026-12-22T09:00:00Z';
+  const calendar = (...lines) => `BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n${lines.join('\r\n')}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`;
+  const zone = line => {
+    const [start] = parseIcalendar(calendar(`DTSTART${line}`)).events;
+    const [end] = parseIcalendar(calendar(`DTEND${line}`)).events;
+    assert.deepEqual([start.dtstart, start.startZone], [end.dtend, end.endZone]);
+    return [start.dtstart, start.startZone];
+  };
+  for (const [line, expected] of [
+    [';TZID=America/Chicago:20261222T090000', 'America/Chicago'], [';TZID="Central Standard Time":20261222T090000', 'Central Standard Time'],
+    [';TZID=America/Chicago:2026-12-22T09:00:00', 'America/Chicago'],
+    [':20261222T090000', ''], [`;TZID=${'z'.repeat(64)}:20261222T090000`, 'z'.repeat(64)], [`;TZID=${'z'.repeat(65)}:20261222T090000`, ''],
+    [';TZID=a\u0007b:20261222T090000', ''], [';TZID=a\u202eb:20261222T090000', ''], [';TZID=a\u2028b:20261222T090000', ''],
+    [':20261222T090000Z', undefined], [';TZID=America/Chicago:20261222T090000Z', undefined], [':20261222T030000-0600', undefined],
+    [':2026-12-22T03:00:00-06:00', undefined], [';TZID=UTC:20261222T090000', undefined], [';TZID=Etc/UTC:20261222T090000', undefined],
+  ]) assert.deepEqual(zone(line), [at, expected], JSON.stringify(line));
+  assert.equal(parseIcalendar(calendar('DTSTART;TZID=America/Chicago;VALUE=DATE:20261222')).events[0].startZone, undefined, 'an all-day date has no zone');
+  assert.equal(parseIcalendar(calendar('DTSTART:20261222T090000', 'DTSTART:20261222T090000Z')).events[0].startZone, undefined, 'the last line counts');
+  const derived = [];
+  const ics = calendar('SUMMARY:x', 'DTSTART;TZID=America/Chicago:20261222T090000');
+  for await (const record of calendarDeriver.derive({ tags: ['calendar'] }, Readable.from([Buffer.from(ics)]))) derived.push(record);
+  assert.deepEqual([derived[0].text, derived[0].sourceTs, derived[0].structured.dtstart], [`Event: x\nStart: ${at}`, at, at]);
+  assert.ok(!JSON.stringify(derived).includes('Zone') && !JSON.stringify(derived).includes('Chicago'));
+});
