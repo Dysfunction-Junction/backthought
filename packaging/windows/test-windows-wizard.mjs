@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -35,10 +35,11 @@ function parseArgs(argv) {
 }
 
 function readShortcut(lnkPath) {
+  // Shell.Application reads Unicode targets; WScript.Shell turns characters outside the ANSI code page into "?".
   return JSON.parse(runPs([
-    '$ws = New-Object -ComObject WScript.Shell',
-    '$sc = $ws.CreateShortcut($env:BT_TEST_LNK)',
-    '[Console]::Out.Write((@{ target = [string]$sc.TargetPath; args = [string]$sc.Arguments } | ConvertTo-Json -Compress))',
+    '$folder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $env:BT_TEST_LNK))',
+    '$link = $folder.ParseName((Split-Path -Leaf $env:BT_TEST_LNK)).GetLink',
+    '[Console]::Out.Write((@{ target = [string]$link.Path; args = [string]$link.Arguments } | ConvertTo-Json -Compress))',
   ], { BT_TEST_LNK: lnkPath }));
 }
 
@@ -122,7 +123,7 @@ async function main() {
   const origUserPath = readRawPath();
   const origMachinePath = readRawPath('LocalMachine', MACHINE_ENVIRONMENT_KEY);
   const testVarToken = '%FOUNDRY_TEST_SENTINEL%\\bin';
-  const work = mkdtempSync(join(tmpdir(), 'bt-win-wizard-test-'));
+  const work = mkdtempSync(join(realpathSync.native(tmpdir()), 'bt-win-wizard-test-'));
 
   try {
     const seededUserPath = origUserPath.kind === 'None' ? testVarToken : `${pathText(origUserPath)};${testVarToken}`;
