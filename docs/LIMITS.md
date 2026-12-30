@@ -86,8 +86,8 @@ cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, se
   unsigned. A SHA-256 checksum proves the archive is intact; it does not make
   Windows trust the publisher. Never disable Windows Smart App Control to run
   BackThought.
-- **WinGet:** Deferred from v1. `winget validate` rejects `.cmd` launchers in
-  `NestedInstallerFiles`, and BackThought does not ship an unsigned wrapper `.exe`.
+- **WinGet:** Follows after the first Inno Setup `.exe` wizard release and
+  SignPath Foundation code signing.
 - **Supported v1 platforms:** Windows 10/11 (x64 only; Windows on ARM64 is
   refused) and Linux (x86_64 with glibc 2.35 or later; musl and root installs
   are refused). macOS is deferred.

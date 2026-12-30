@@ -25,6 +25,34 @@ release page into the same folder, then verify origin and integrity:
 
 ### Windows (x64, per-user, no administrator rights)
 
+#### Recommended: Double-clickable installation wizard
+
+Download `BackThought-<version>-win32-x64-setup.exe` from the release page and
+double-click it to run the standard Windows installation wizard:
+
+- Installs per-user into `%LOCALAPPDATA%\Programs\BackThought` (or a folder you
+  choose) with **no administrator prompt (UAC)**.
+- Extracts the exact unmodified OpenJS-signed `node.exe`, app files, and native
+  encrypted-index module as normal files on disk (never downloads anything from
+  the internet).
+- Adds a **BackThought** Start Menu shortcut that opens **BackThought Setup** in
+  your browser, offers an optional checkbox to launch setup right away, and
+  optionally adds `%LOCALAPPDATA%\Programs\BackThought\bin` to your user `PATH`
+  (preserving existing `%VAR%` entries and leaving system `PATH` untouched).
+- Uninstall cleanly from **Windows Settings -> Apps -> Installed apps**.
+  Uninstall removes only installed program files and never deletes your vault
+  folder or configuration folder.
+
+*Unsigned build note:* Until SignPath Foundation code signing is active,
+Windows SmartScreen will display an "Unknown publisher" prompt ("More info" ->
+"Run anyway"). You can verify build provenance first with:
+
+```sh
+gh attestation verify BackThought-<version>-win32-x64-setup.exe -R Dysfunction-Junction/backthought
+```
+
+#### Portable / PowerShell fallback
+
 Place `backthought-<version>-win32-x64.zip` and `install.ps1` in the same folder
 and run:
 
@@ -32,15 +60,14 @@ and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-BackThought installs into `%LOCALAPPDATA%\Programs\BackThought\versions\<version>\`,
+This versioned layout installs into `%LOCALAPPDATA%\Programs\BackThought\versions\<version>\`,
 places the `backthought` launcher in `%LOCALAPPDATA%\Programs\BackThought\bin\`, and
 adds that folder to your user `PATH` (without modifying the system `PATH` or
 expanding existing `%VAR%` entries). Open a new terminal and run `backthought check`.
 
 > **Windows 11 Smart App Control: untested and not supported in unsigned v0.1.0 (`D-25`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (`O-2`) moves to the first SignPath-signed build after public release.
 
-WinGet is deferred from v1 because WinGet rejects `.cmd` nested portable
-launchers and BackThought does not ship an unsigned `.exe` wrapper.
+WinGet packaging follows after the first Inno Setup wizard release and code signing.
 
 ### Linux (x86_64, glibc 2.35+, per-user, never run as root)
 
@@ -190,12 +217,13 @@ second-copy drive so old keys are replaced there too.
   an older binary will still refuse a vault or index written with a newer
   format.
 - **Uninstall:**
-  - Windows: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall`
+  - Windows (setup wizard): **Windows Settings -> Apps -> Installed apps -> BackThought -> Uninstall**
+  - Windows (portable `install.ps1`): `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall`
   - Linux: `sh ./install.sh --uninstall`
 
-  Uninstall removes only files listed in `MANIFEST.sha256` and the BackThought
-  launcher/PATH entry. Your vault folder and configuration folder are left
-  untouched and their locations are printed on exit.
+  Uninstall removes only installed BackThought files and the BackThought
+  launcher/Start Menu shortcut/PATH entry. Your vault folder and configuration
+  folder are left untouched.
 
 ## 8. Troubleshooting
 

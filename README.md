@@ -34,10 +34,11 @@ nothing stays running in the background.
 
 ## Tested platforms (v1)
 
-- **Windows 10/11 (x64 only):** Per-user zip bundle + local `install.ps1` (PowerShell 5.1+,
-  no administrator rights). Windows on ARM64 is refused. WinGet is deferred from v1 because
-  `winget validate` rejects `.cmd` nested portable launchers and BackThought does not ship an
-  unsigned wrapper `.exe`.
+- **Windows 10/11 (x64 only):** Double-clickable per-user installation wizard
+  (`BackThought-<version>-win32-x64-setup.exe`, no administrator rights, Start Menu shortcut,
+  clean Windows Settings -> Apps uninstall that never deletes your vault), plus optional
+  portable zip bundle + local `install.ps1` (PowerShell 5.1+). Windows on ARM64 is refused.
+  WinGet packaging follows after the first wizard release and code signing.
 - **Linux (x86_64, glibc 2.35+):** Per-user `.tar.gz` bundle + local `install.sh` (non-root).
   musl and older glibc are refused.
 - **macOS:** Deferred.
@@ -52,12 +53,13 @@ nothing stays running in the background.
 
 ## Install and verify
 
-BackThought installers **never download files from the internet**. Download the archive, matching
-installer script, and `SHA256SUMS` from the [GitHub Releases page](https://github.com/Dysfunction-Junction/backthought/releases) into the same folder, verify the
-checksum and build provenance (`gh attestation verify`), and run the local installer:
+BackThought installers **never download files from the internet**. Download the installer
+(and `SHA256SUMS` to verify integrity) from the [GitHub Releases page](https://github.com/Dysfunction-Junction/backthought/releases), verify the
+checksum and build provenance (`gh attestation verify`), and install:
 
-- **Windows:** `powershell -ExecutionPolicy Bypass -File .\install.ps1`
-- **Linux:** `sh ./install.sh`
+- **Windows (recommended):** Double-click `BackThought-<version>-win32-x64-setup.exe` (unsigned builds show SmartScreen: "More info" -> "Run anyway").
+- **Windows (portable / CLI fallback):** `powershell -ExecutionPolicy Bypass -File .\install.ps1` (with `backthought-<version>-win32-x64.zip` in the same folder).
+- **Linux:** `sh ./install.sh` (with `backthought-<version>-linux-x64.tar.gz` in the same folder).
 
 See **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)** for full install, verification, upgrade,
 uninstall, and troubleshooting steps.

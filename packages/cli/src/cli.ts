@@ -348,11 +348,12 @@ function foundryInstallRoots(env: Record<string, string | undefined> = process.e
       : join(homedir(), '.local', 'share');
     roots.push(join(xdgData, 'backthought-app'));
   }
-  // If running from a bundled runtime `<installRoot>/versions/<ver>/runtime/node[.exe]`, also guard that root.
+  // If running from a bundled runtime `<installRoot>/runtime/node[.exe]` or `<installRoot>/versions/<ver>/runtime/node[.exe]`, guard that root.
   const runtimeDir = dirname(resolve(process.execPath));
   if (basename(runtimeDir).toLowerCase() === 'runtime') {
-    const versionDir = dirname(runtimeDir);
-    const versionsDir = dirname(versionDir);
+    const bundleDir = dirname(runtimeDir);
+    roots.push(bundleDir);
+    const versionsDir = dirname(bundleDir);
     if (basename(versionsDir).toLowerCase() === 'versions') {
       roots.push(dirname(versionsDir));
     }
