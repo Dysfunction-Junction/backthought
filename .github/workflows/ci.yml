@@ -1,0 +1,382 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: Install pinned Gitleaks
+        shell: pwsh
+        run: |
+          $version = '8.28.0'
+          if ($IsWindows) {
+            $asset = "gitleaks_${version}_windows_x64.zip"
+            $sha256 = 'da6458e8864af553807de1c46a7a8eac0880bd6b99ba56288e87e86a45af884f'
+          } else {
+            $asset = "gitleaks_${version}_linux_x64.tar.gz"
+            $sha256 = 'a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb'
+          }
+
+          $toolDir = Join-Path $env:RUNNER_TEMP 'gitleaks'
+          New-Item -ItemType Directory -Path $toolDir | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          Invoke-WebRequest "https://github.com/gitleaks/gitleaks/releases/download/v$version/$asset" -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne $sha256) {
+            throw 'Gitleaks archive checksum mismatch.'
+          }
+
+          if ($IsWindows) {
+            Expand-Archive -LiteralPath $archive -DestinationPath $toolDir
+          } else {
+            tar -xzf $archive -C $toolDir gitleaks
+            if ($LASTEXITCODE -ne 0) { throw 'Gitleaks extraction failed.' }
+          }
+          $toolDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Identifier scan
+        run: npm run check:identifiers
+      - name: Archive scanner self-test
+        if: ${{ !cancelled() }}
+        run: npm run check:archive-scanner
+      - name: Limits doc verbatim sync check
+        if: ${{ !cancelled() }}
+        run: npm run check:limits-sync
+      - name: No bare node child spawns
+        if: ${{ !cancelled() }}
+        run: npm run check:no-bare-node
+      - name: License check
+        if: ${{ !cancelled() }}
+        run: npm run check:licenses
+      - name: Runtime dependency check
+        if: ${{ !cancelled() }}
+        run: npm run check:runtime-dependencies
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Load the built JavaScript
+        run: node --input-type=module -e "await import('facts-ledger')"
+      # Step Zero 10.1, 10.2: the 50-case gate and citation checker must match expected.txt exactly.
+      - name: Tests and deterministic gate (serial)
+        run: npm test --workspace facts-ledger
+      # Step Zero 10.4: memory, time, digest size and token accounting on the 10,000-block fixture.
+      - name: Budgets (pinned runtime)
+        if: ${{ !cancelled() }}
+        run: npm run budgets --workspace facts-ledger
+
+  vault-format:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Verify the vault format vectors
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r packages/vault/reference/requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix packages/vault/codec run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix packages/vault/codec run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --input-type=module -e "await import('./packages/vault/codec/dist/index.js')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix packages/vault/codec run vectors -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix packages/vault/codec test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B packages/vault/reference/test_vectors.py
+      - name: Vault key command peak RSS (pinned runtime)
+        run: npm --prefix packages/vault/codec run budgets
+      - name: Vault append, close and verification peak RSS (pinned runtime)
+        run: npm --prefix packages/vault/codec run vault-budgets
+      - name: Vault replay and streamed blob peak RSS (pinned runtime)
+        run: npm --prefix packages/vault/codec run replay-budgets
+      - name: Vault unlock session peak RSS (pinned runtime)
+        run: npm --prefix packages/vault/codec run session-budgets
+
+  v0-measure:
+    concurrency:
+      group: v0-measure-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+
+      - name: Install V-0 measurement dependencies
+        run: npm ci --prefix benchmarks/v0 --ignore-scripts --no-audit --no-fund
+
+      - name: Build SQLCipher native addon from source
+        working-directory: benchmarks/v0/node_modules/better-sqlite3-multiple-ciphers
+        run: npx --ignore-scripts --yes node-gyp@13.1.0 rebuild --release --force_build=1
+
+      - name: Run V-0 measurements
+        env:
+          FOUNDRY_V0_REQUIRE_BUILT: "1"
+        run: node benchmarks/v0/run-all.mjs
+
+  working-index:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install workspace and packaged native addon
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build working index
+        run: npm run build --workspace foundry-index
+      - name: Verify installed x64 prebuild loads on pinned Node
+        run: node packages/index/test/prebuild-check.mjs
+      - name: Working index tests (serial)
+        run: npm test --workspace foundry-index
+      - name: Working index peak RSS
+        run: npm run budgets --workspace foundry-index
+
+  importers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build vault codec and importers
+        shell: pwsh
+        run: |
+          npm --prefix packages/vault/codec run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build --workspace importers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --input-type=module -e "await import('importers')"
+      - name: Importer test suites (serial)
+        run: npm test --workspace importers
+      - name: Importer 1 GiB mbox peak RSS budget (pinned runtime)
+        if: ${{ !cancelled() }}
+        run: npm run budgets --workspace importers
+
+  profiles:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build vault codec and profiles
+        shell: pwsh
+        run: |
+          npm --prefix packages/vault/codec run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build --workspace foundry-profiles
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --input-type=module -e "await import('foundry-profiles')"
+      - name: Profiles test suites (serial)
+        run: npm test --workspace foundry-profiles
+
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Ensure strace on Linux
+        if: runner.os == 'Linux'
+        run: which strace || (sudo apt-get update && sudo apt-get install -y strace)
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build CLI and dependencies
+        run: npm run build --workspace foundry-cli
+      - name: CLI test suites (serial)
+        run: npm test --workspace foundry-cli
+      - name: CLI offline gate (preload + Linux strace)
+        env:
+          CLI_GATE_STRACE: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: npm run gate:offline --workspace foundry-cli
+      - name: CLI memory gate (95% headroom rule)
+        run: npm run gate:memory --workspace foundry-cli
+
+  # CI-1: the CLI 1 GiB end-to-end gate runs in its own job so the `cli` job stays under its time limit.
+  cli-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build CLI and dependencies
+        run: npm run build --workspace foundry-cli
+      - name: CLI 1 GiB end-to-end gate (command line only)
+        run: npm run gate:e2e --workspace foundry-cli
+
+  # P-3 (A-44): Mode B second copy and write-once export. The unit tests run in vault-format and cli.
+  second-copy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build vault codec
+        run: npm --prefix packages/vault/codec run build
+      - name: Second-copy seal and ISO export peak RSS (pinned runtime)
+        run: npm --prefix packages/vault/codec run second-copy-budgets
+      - name: Mount the exported image with the Linux ISO 9660 driver and verify it keylessly
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/iso-check"
+          mkdir -p "$work/joliet" "$work/primary"
+          head=$(node packages/vault/codec/test/iso-mount-check.mjs make "$work")
+          sudo mount -o loop,ro -t iso9660 "$work/export.iso" "$work/joliet"
+          node packages/vault/codec/test/iso-mount-check.mjs verify "$work/joliet" "$head"
+          sudo umount "$work/joliet"
+          # Without Joliet the kernel reads the Level 2 primary tree (upper-case names, mapped to lower case).
+          sudo mount -o loop,ro,nojoliet,norock -t iso9660 "$work/export.iso" "$work/primary"
+          node packages/vault/codec/test/iso-mount-check.mjs primary "$work/primary" "$work"
+          sudo umount "$work/primary"
+      # R20-5 (A-44, finding 53): copy init and two seals onto a real Linux exFAT mount (its folders keep their write
+      # bits), then a keyless check against the printed anchor after a read-only remount.
+      - name: Seal onto a Linux exFAT mount and verify it keylessly
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v mkfs.exfat || (sudo apt-get update && sudo apt-get install -y exfatprogs)
+          sudo modprobe exfat || (sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe exfat)
+          work="$RUNNER_TEMP/exfat-check"
+          mkdir -p "$work/mnt"
+          truncate -s 64M "$work/exfat.img"
+          mkfs.exfat "$work/exfat.img"
+          sudo mount -o "loop,uid=$(id -u),gid=$(id -g)" -t exfat "$work/exfat.img" "$work/mnt"
+          # The copy is a subfolder: a volume root is refused (TARGET_UNSUITABLE).
+          anchor=$(node packages/vault/codec/test/exfat-mount-check.mjs seal "$work/mnt/foundry-copy" "$work")
+          sudo umount "$work/mnt"
+          sudo mount -o "loop,ro,uid=$(id -u),gid=$(id -g)" -t exfat "$work/exfat.img" "$work/mnt"
+          node packages/vault/codec/test/exfat-mount-check.mjs verify "$work/mnt/foundry-copy" "$anchor"
+          sudo umount "$work/mnt"
+      - name: Unmount the exFAT image
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          if mountpoint -q "$RUNNER_TEMP/exfat-check/mnt"; then sudo umount "$RUNNER_TEMP/exfat-check/mnt"; fi
+
+  wizard:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build CLI and wizard
+        run: npm run build --workspace foundry-cli
+      - name: Wizard test suites (serial)
+        run: npm test --workspace foundry-wizard
+      - name: Wizard memory gate
+        run: npm run gate:memory --workspace foundry-wizard

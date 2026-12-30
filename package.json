@@ -1,0 +1,22 @@
+{
+  "name": "foundry-workspace",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.22.3"
+  },
+  "workspaces": ["packages/vault/codec", "packages/*"],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "check:identifiers": "node scripts/check-identifiers.mjs",
+    "check:archive-scanner": "node scripts/check-archive-identifiers.mjs --self-test",
+    "check:limits-sync": "node scripts/check-limits-sync.mjs",
+    "check:no-bare-node": "node scripts/check-no-bare-node-spawn.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "check:runtime-dependencies": "node scripts/check-runtime-dependencies.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
