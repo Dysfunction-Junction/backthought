@@ -213,7 +213,7 @@ test('arguments: stdin values need a stdin credential, and positions and dates a
     ['timeline', '--before', 'planted'], ['timeline', '--before', '2024-01-01T00:00:00.000Z_0'], ['timeline', '--before', 'undated_5'],
     ['timeline', '--before', '2024-13-01T00:00:00.000Z_5'], ['timeline', '--from', '+012345-01-01T00:00:00Z'],
     ['timeline', '--before', '2024-01-01T00:00:00.000Z_5', '--before-stdin', '--passphrase-stdin'], ['timeline', '--tier', 'public'],
-    ['search', 'q', '--imported-from', 'planted'], ['show', '1', '--limit', '3'],
+    ['search', 'q', '--imported-from', 'planted'], ['search', 'q', '--sort', 'planted'], ['search', 'q', '--sort', 'Newest'], ['timeline', '--sort', 'newest'], ['show', '1', '--limit', '3'],
   ]) usage(argv);
   // The secret guard refuses a value next to the flag that reads it from stdin, and any extra word.
   for (const argv of [['search', 'planted', '--query-stdin', '--passphrase-stdin'], ['show', '1', '--id-stdin', '--passphrase-stdin'],
@@ -228,6 +228,7 @@ test('markup in a plain text item is kept in show, search and timeline; in a mai
   const h = await home(t);
   plantText(h.vault, 'Use <button>Submit</button> for\u0007 the zorblatticle form.');
   const literal = 'Use <button>Submit</button> for';
+  assert.equal(parse(['search', 'q', '--sort', 'newest']).filters.sort, 'newest');
   const [hit] = (await h.json(['search', 'zorblatticle'])).results;
   assert.ok(hit.snippet.startsWith(literal), hit.snippet);
   const row = (await h.json(['timeline', '--undated'])).items.find(item => item.itemId === hit.itemId);

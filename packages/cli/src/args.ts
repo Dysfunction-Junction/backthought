@@ -117,8 +117,8 @@ const COMMON = ['vault', 'timeout', 'debug', 'help'] as const;
 const CREDENTIAL = ['passphrase-stdin', 'recovery-key-stdin'] as const;
 const FILTERS = ['from', 'until', 'source', 'profile', 'collection', 'tier', 'limit'] as const;
 const TIMELINE_FILTERS = ['from', 'until', 'source', 'profile', 'collection', 'limit'] as const;
-/** A-70: `imported-*` filter the import time; `before` is the cursor of the next timeline page. */
-const READ_STRING_OPTIONS = ['imported-from', 'imported-until', 'before'] as const;
+/** A-70: `imported-*` filter the import time; `sort` orders a search; `before` is the cursor of the next timeline page. */
+const READ_STRING_OPTIONS = ['sort', 'imported-from', 'imported-until', 'before'] as const;
 /**
  * A-70: `fts`: the query is a raw FTS5 expression. `undated`: also list items without a date. A `*-stdin` flag reads
  * that value from stdin line 2, after the credential on line 1, so it never appears in the process arguments.
@@ -151,7 +151,7 @@ const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
   'init': { words: 1, options: [...COMMON, 'passphrase-stdin', 'json'], keyed: false },
   'import': { words: 1, positional: 'path', options: [...COMMON, ...CREDENTIAL, 'json', 'profile', 'collection'], keyed: true },
   'search': { words: 1, positional: 'query', options: [...COMMON, ...CREDENTIAL, 'json', ...FILTERS,
-    'imported-from', 'imported-until', 'fts', 'query-stdin'], keyed: true },
+    'imported-from', 'imported-until', 'sort', 'fts', 'query-stdin'], keyed: true },
   'timeline': { words: 1, options: [...COMMON, ...CREDENTIAL, 'json', ...TIMELINE_FILTERS, 'undated', 'before', 'before-stdin'], keyed: true },
   'show': { words: 1, positional: 'item', options: [...COMMON, ...CREDENTIAL, 'json', 'id-stdin'], keyed: true },
   'vault verify': { words: 2, options: [...COMMON, 'json'], keyed: false },
@@ -213,6 +213,7 @@ export interface SearchFilters {
   until?: string;
   importedFrom?: string;
   importedUntil?: string;
+  sort?: 'best' | 'newest';
   fts?: boolean;
   source?: string;
   profile?: string;
@@ -320,6 +321,11 @@ function dateOption(raw: string | boolean | undefined, name: string): string | u
   }
   // Dates are compared as text, which is right only for the years 0000 to 9999 (`toISOString` adds a sign outside them).
   if (new Date(raw).toISOString().length !== 24) throw usage(`--${name} needs a year from 0 to 9999`);
+  return raw;
+}
+
+function sortOption(raw: unknown): 'best' | 'newest' {
+  if (raw !== 'best' && raw !== 'newest') throw usage('--sort needs best or newest');
   return raw;
 }
 
@@ -624,6 +630,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
       limit: integerOption(values.limit, 'limit', 1, 1000),
       ...(values['imported-from'] !== undefined ? { importedFrom: dateOption(values['imported-from'], 'imported-from') } : {}),
       ...(values['imported-until'] !== undefined ? { importedUntil: dateOption(values['imported-until'], 'imported-until') } : {}),
+      ...(values.sort !== undefined ? { sort: sortOption(values.sort) } : {}),
       ...(values.fts === true ? { fts: true } : {}),
     },
     ...(spec.positional === 'target' ? { target: operand } : {}),
@@ -729,11 +736,12 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
     + '  A --collection name must start with the import profile and a slash, for example me/holidays.\n',
   'search': 'Usage: backthought search <words> | --query-stdin  [--from <date>] [--until <date>] [--imported-from <date>]\n'
     + '       [--imported-until <date>] [--source <s>] [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
-    + '       [--fts] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '       [--sort <best|newest>] [--fts] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Finds items that hold all the words (at most 100). The last word also matches the start of a longer word.\n'
     + '  Punctuation is ignored.\n'
     + '  --from / --until filter by the item\'s own date and leave out items without one. --imported-from /\n'
     + '  --imported-until filter by the import time. The --until dates are not included.\n'
+    + '  --sort newest: the newest of all matches by their own date, items without a date last. Default: the best matches.\n'
     + '  --fts: the query is a raw SQLite FTS5 expression, for example \'invoice NOT draft\'.\n'
     + '  --query-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the query.\n',
   'timeline': 'Usage: backthought timeline [--from <date>] [--until <date>] [--source <s>] [--profile <p>] [--collection <c>]\n'

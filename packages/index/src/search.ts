@@ -17,6 +17,8 @@ export interface SearchOptions extends ItemFilters {
   importedUntil?: string;
   tier?: string;
   limit?: number;
+  /** Which matches fill the limit, and their order: the best (default), or the newest by item date with undated last. */
+  sort?: 'best' | 'newest';
   /** The query is a raw FTS5 expression. Default: plain words (`plainQuery`). */
   fts?: boolean;
 }
@@ -86,7 +88,7 @@ const headStatement = (db: SqlDriver) => {
   return (itemId: string) => (read.get(itemId)?.text as string | undefined) ?? null;
 };
 
-/** Search plain words, or a raw FTS5 expression with `fts`. Keeps the best chunk of each item, best first. */
+/** Search plain words, or a raw FTS5 expression with `fts`. Keeps the best chunk of each item; order: `sort`. */
 export function search(db: SqlDriver, query: string, options: SearchOptions = {}): SearchHit[] {
   const limit = checkLimit(options.limit ?? 20);
   if (!query.trim()) return [];
@@ -104,8 +106,14 @@ export function search(db: SqlDriver, query: string, options: SearchOptions = {}
   // one chunk per result, even when the query matches the entire corpus.
   type Candidate = Omit<SearchHit, 'head'> & { chunk_id: string };
   const best = new Map<string, Candidate>();
-  const compare = (a: Candidate, b: Candidate) => a.score - b.score ||
+  const byScore = (a: Candidate, b: Candidate) => a.score - b.score ||
     (a.item_id < b.item_id ? -1 : Number(a.item_id > b.item_id));
+  // The timeline's order. '' sorts below every date, so undated items are last.
+  const byDate = (a: Candidate, b: Candidate) => {
+    const [x, y] = [a.source_at ?? '', b.source_at ?? ''];
+    return x === y ? b.event_seq - a.event_seq : x > y ? -1 : 1;
+  };
+  const compare = options.sort === 'newest' ? byDate : byScore;
   let worst: Candidate | undefined;
   const rows = db.prepare(`
     SELECT i.item_id, i.event_seq, i.source, i.source_at, i.imported_at, i.title, i.mime,

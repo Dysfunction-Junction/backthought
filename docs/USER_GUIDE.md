@@ -145,6 +145,9 @@ Every result shows its own date, source, and event number. An item without a dat
 `imported` and the import date. `--from` and `--until` filter by the item's own date and leave
 out items without one. To filter by import date, use `--imported-from` and `--imported-until`.
 
+Results come best match first. Add `--sort newest` to get the newest of all matches instead; items
+without a date are then last.
+
 List everything by date, newest first, and read one item (use the number after `event`):
 
 ```sh
