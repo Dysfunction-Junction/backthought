@@ -1,13 +1,13 @@
 // Pictures of the app page and the setup, from the synthetic demo vault: `node test/browser/pictures.mjs <folder>`.
-import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { startWizard } from '../../dist/index.js';
 import { DEMO_PASSPHRASE, makeDemoVault } from '../../../cli/test/fixtures/demo-vault.mjs';
 import { makeWritableTree } from '../../../cli/test/helpers.mjs';
-import { openBrowser, sleep, until } from './browser.mjs';
+import { openBrowser, sleep } from './browser.mjs';
 
 const CLI = fileURLToPath(new URL('../fixtures/held-import-cli.mjs', import.meta.url));
 if (!process.argv[2]) throw new Error('Name the folder for the pictures.');
@@ -22,22 +22,17 @@ mkdirSync(user);
 const env = { ...process.env, HOME: user, USERPROFILE: user, LOCALAPPDATA: user, XDG_CONFIG_HOME: user, XDG_DATA_HOME: user, TEST_IMPORT_HOLD: hold };
 
 let browser;
-/** Run a command that serves a page, and picture it. */
-async function serve(command, vault, pictures) {
-  const child = spawn(process.execPath, [CLI, command, '--no-browser', '--vault', vault], { env, windowsHide: true });
-  let text = '';
-  child.stdout.on('data', chunk => { text += chunk; });
-  child.stderr.on('data', chunk => { text += chunk; });
-  const ended = new Promise(done => { child.on('exit', done); });
+/** Serve the app page or the setup, and picture it. */
+async function serve(options, pictures) {
+  const server = await startWizard({ cliEntry: CLI, env, ...options });
   const page = await browser.page();
   try {
-    await page.open(await until(() => /http:\/\/127\S+/u.exec(text)?.[0], 'the address', 30_000));
+    await page.open(server.url);
     await pictures(page, name => page.picture(join(out, `${name}.png`)));
   } finally {
     rmSync(hold, { force: true });
     await page.close();
-    await Promise.race([ended, sleep(15_000)]);
-    if (child.exitCode === null) child.kill();
+    await server.close();
   }
 }
 
@@ -45,7 +40,7 @@ try {
   browser = await openBrowser(); // before the change of the user folders, which it needs
   Object.assign(process.env, env);
   await makeDemoVault(dir);
-  await serve('open', join(dir, 'vault'), async (page, picture) => {
+  await serve({ page: 'app', vault: join(dir, 'vault') }, async (page, picture) => {
     await picture('01-unlock');
     await page.unlock(DEMO_PASSPHRASE);
     await page.search('kitchen');
@@ -92,15 +87,16 @@ try {
     await page.until("document.getElementById('gate-import').checkVisibility()", 'the note');
     await page.js('document.activeElement.blur()');
     await picture('09-locked-while-importing');
-    rmSync(hold);
+    await page.click('#gate-import-stop');
     await page.until("/has ended/.test(document.getElementById('gate-import').innerText)", 'the import');
+    rmSync(hold);
     await page.unlock(DEMO_PASSPHRASE);
     await page.go('import');
     await add('later.zip');
     await page.until("document.getElementById('import-state').textContent === 'Import finished'", 'the import');
     await picture('06-import');
   });
-  await serve('wizard', join(dir, 'new-vault'), async (page, picture) => {
+  await serve({ vault: join(dir, 'new-vault') }, async (page, picture) => {
     await sleep(500);
     await page.click('#run-check');
     await page.until("!document.getElementById('run-check').disabled", 'the machine check');
@@ -108,7 +104,7 @@ try {
     await page.size(360, 740);
     await picture('extra-setup-360');
   });
-  await serve('wizard', join(dir, 'vault'), async (page, picture) => {
+  await serve({ vault: join(dir, 'vault') }, async (page, picture) => {
     await sleep(500);
     for (const step of [4, 5]) {
       await page.click(`[data-step="${step}"]`);
