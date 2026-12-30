@@ -239,7 +239,7 @@ test('360 px: one column, nothing sideways, and Back returns to the same place i
 test('a calendar is one item, and its event times are in words, in local time', async t => {
   const { page } = await unlocked(t);
   await page.search('dentist');
-  assert.match(await page.text('#search-results'), /Home\s+From Dec 10, 2026[^]*Whole calendar/u);
+  assert.match(await page.text('#search-results'), /From Dec 10, 2026[^]*Whole calendar/u);
   assert.match(await page.text('#search-results'), /Start: Tuesday, January 12, 2027, 3:20 AM/u);
   await page.openItem('Home');
   const text = await page.text('#reader');

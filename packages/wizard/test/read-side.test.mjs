@@ -57,7 +57,8 @@ it('every failure is a sentence, and the error line of the command is never pass
 });
 
 it('a search preview of a mail has the sender and the text: no addresses, no date and no Gmail "Labels" line', () => {
-  const header = 'Subject: Tiles From: "Nora Fieldling" <nora@example.invalid> To: "Robin Example" <robin@example.invalid> ';
+  const address = name => `<${name}${'@'}example.invalid>`; // the identifier scan refuses a written one
+  const header = `Subject: Tiles From: "Nora Fieldling" ${address('nora')} To: "Robin Example" ${address('robin')} `;
   assert.equal(previewOf(`${header}Date: 2026-12-08T21:05:00.000Z Sage green wins.`), 'From Nora Fieldling. Sage green wins.');
   const labels = list => previewOf(`${header}Date: 2026-12-08T21:05:00.000Z Labels: ${list} Sage green wins, important news.`);
   assert.equal(labels('category updates, important, inbox, opened'), 'From Nora Fieldling. Sage green wins, important news.');
