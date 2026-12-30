@@ -135,16 +135,18 @@ const TOOL_BOOLEAN_OPTIONS = ['no-browser'] as const;
  * P-5 (A-59): commands outside the vault command table. They take no Foundry home lock, run no worker and read no
  * secret: `check` reads OS facts only; `wizard` serves the loopback setup page and runs every keyed step as a child.
  */
-export type ToolName = 'check' | 'wizard';
+export type ToolName = 'check' | 'wizard' | 'open';
 const TOOLS: Readonly<Record<ToolName, readonly string[]>> = {
   check: ['vault', 'debug', 'help', 'json'],
   wizard: ['vault', 'timeout', 'debug', 'help', 'no-browser'],
+  // D-28 part B: the same server as `wizard`; it shows the app when the setup is finished.
+  open: ['vault', 'timeout', 'debug', 'help', 'no-browser'],
 };
 /** Seconds: the wall-clock limit of `backthought wizard` (a first import alone may take 21600 s). */
 export const WIZARD_TIMEOUT_SECONDS = 86400;
 
 export function isTool(name: string | undefined): name is ToolName {
-  return name === 'check' || name === 'wizard';
+  return name === 'check' || name === 'wizard' || name === 'open';
 }
 
 const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
@@ -225,7 +227,7 @@ export type ParsedCommand =
   | { kind: 'help'; command?: CommandName | ToolName }
   | { kind: 'version' }
   | { kind: 'check'; vault?: string; json: boolean; debug: boolean }
-  | { kind: 'wizard'; vault?: string; timeoutSeconds: number; openBrowser: boolean; debug: boolean }
+  | { kind: 'wizard'; page: 'setup' | 'app'; vault?: string; timeoutSeconds: number; openBrowser: boolean; debug: boolean }
   | {
     kind: 'run';
     command: CommandName;
@@ -460,6 +462,7 @@ function parseTool(tool: ToolName, args: readonly string[]): ParsedCommand {
   }
   return {
     kind: 'wizard',
+    page: tool === 'open' ? 'app' : 'setup',
     ...(vault !== undefined ? { vault } : {}),
     timeoutSeconds: integerOption(values.timeout, 'timeout', 1, MAX_TIMEOUT_SECONDS) ?? WIZARD_TIMEOUT_SECONDS,
     openBrowser: values['no-browser'] !== true,
@@ -664,12 +667,18 @@ export const TOOL_HELP: Readonly<Record<ToolName, string>> = {
     + '  Starts the setup page on this computer only (127.0.0.1, a random port) and opens it in your browser.\n'
     + '  The printed address holds a one-time token. Closing the last setup tab stops it; so does Ctrl+C.\n'
     + '  --no-browser: only print the address.\n',
+  open: 'Usage: backthought open [--vault <dir>] [--timeout <s>] [--no-browser]\n'
+    + '  Opens BackThought in your browser, on this computer only (127.0.0.1, a random port): unlock, search, scroll the\n'
+    + '  timeline, read an item and import. Until the setup is finished, it opens the setup page instead.\n'
+    + '  The printed address holds a one-time token. Closing the last BackThought tab stops it; so does Ctrl+C.\n'
+    + '  --no-browser: only print the address.\n',
 };
 
 export const HELP: Readonly<Record<CommandName | 'main', string>> = {
   main: `Usage: backthought <command> [options]
 
 Commands:
+  open                                      Open BackThought in your browser: search, timeline, read, import.
   wizard                                    Set up BackThought in a page in your browser (this computer only).
   check                                     Check this computer (memory, processor, graphics, disk) and its tier.
   init                                      Create a new vault (asks for a new passphrase).

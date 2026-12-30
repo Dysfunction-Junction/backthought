@@ -1,0 +1,411 @@
+// The app page (D-28 part B), arranged as the owner chose it: menu and sources, list, reader, side by side.
+// The parts are in app-parts.js, the connection in app-session.js. Nothing of the vault goes into the address, the
+// title, the browser's history or its storage.
+import {
+  byDate, createBusy, createDateRange, createDay, createEntry, createMessage, createOrder, createReader, createSearchBox,
+  createSourceFilter, dayRange, groupByDay,
+} from './app-parts.js';
+import { createSession, plainError } from './app-session.js';
+
+const IMPORT_POLL_MS = 1000;
+const $ = id => document.getElementById(id);
+const narrow = window.matchMedia('(max-width: 820px)');
+
+let view = 'search';
+/** The last search: its words, its hits (best first) and whether there are more. Null before the first one. */
+let found = null;
+let searchRun = 0;
+let timeline = newTimeline();
+let openId = null;
+let openRun = 0;
+let listScroll = 0;
+let importJob = null;
+let importTimer;
+
+const session = createSession({ onLock: showGate, onStop: showStopped, onStatus: showStatus });
+const reader = createReader($('reader'), { onBack: leaveReader });
+const box = createSearchBox({ onSearch: () => { void search(); } });
+const dates = createDateRange({ onChange: searchAgain });
+const order = createOrder(renderResults);
+const sources = createSourceFilter(() => {
+  timeline = newTimeline();
+  if (view === 'timeline') void loadTimeline();
+  searchAgain();
+});
+
+function newTimeline() {
+  return { items: [], next: null, loaded: false, undated: [], undatedNext: null, undatedLoaded: false };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Locked and unlocked
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Remove everything that came from the vault, and everything the person typed. */
+function clearContent() {
+  searchRun++;
+  openRun++;
+  found = null;
+  openId = null;
+  listScroll = 0;
+  timeline = newTimeline();
+  for (const id of ['search-status', 'search-results', 'timeline-status', 'timeline-days', 'undated-items', 'reader', 'import-profile',
+    'import-state', 'import-note', 'import-summary']) $(id).replaceChildren();
+  for (const id of ['undated', 'timeline-more', 'import-result']) $(id).hidden = true;
+  $('shell').classList.remove('reading');
+  $('import-form').reset();
+  box.clear();
+  dates.clear();
+  sources.set('');
+  order.set('match');
+  clearInterval(importTimer);
+  importTimer = undefined;
+}
+
+const GATE_TEXT = {
+  now: 'Enter your passphrase to open it again.',
+  idle: 'It locked itself because it was not used for a while. Enter your passphrase to go on.',
+};
+
+function showGate(reason) {
+  clearContent();
+  $('shell').hidden = true;
+  $('gate').hidden = false;
+  $('gate-error').textContent = '';
+  $('gate-text').textContent = GATE_TEXT[reason] ?? 'Enter your passphrase to open it.';
+  $('passphrase').value = '';
+  $('unlock').disabled = false;
+  $('unlock').textContent = 'Unlock';
+  $('passphrase').focus();
+}
+
+function showStopped() {
+  $('gate-title').textContent = 'BackThought has stopped';
+  $('gate-text').textContent = 'You can close this tab. To go on, open BackThought again.';
+  $('unlock-form').hidden = true;
+  $('gate-import').hidden = true;
+}
+
+function showStatus(status) {
+  $('gate-import').hidden = !status.importing;
+}
+
+async function unlock(event) {
+  event.preventDefault();
+  const input = $('passphrase');
+  const button = $('unlock');
+  const passphrase = input.value;
+  input.value = '';
+  button.disabled = true;
+  button.textContent = 'Unlocking...';
+  $('gate-error').textContent = '';
+  const result = await session.unlock(passphrase);
+  if (result.ignore) return;
+  button.disabled = false;
+  button.textContent = 'Unlock';
+  if (!result.ok) {
+    $('gate-error').textContent = result.code === 'busy' || result.code === 'vault_busy'
+      ? 'BackThought is still working, for example on an import. Wait for it to finish, then try again.'
+      : plainError(result.error, 'BackThought could not open your vault.');
+    input.focus();
+    return;
+  }
+  const names = { me: 'Mine', partner: "My partner's", child: "My child's", other: "Another person's" };
+  const people = ['me', ...(result.profiles ?? []).filter(p => p.profile !== 'me' && p.consentRecorded).map(p => p.profile)];
+  $('import-profile').replaceChildren(...people.map(name => new Option(names[name] ?? name, name)));
+  $('gate').hidden = true;
+  $('shell').hidden = false;
+  reader.empty();
+  renderResults();
+  show('search');
+  box.focus();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Moving around
+// ---------------------------------------------------------------------------------------------------------------------
+
+function show(next) {
+  view = next;
+  for (const button of document.querySelectorAll('[data-go]')) {
+    if (button.dataset.go === next) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  $('search-view').hidden = next !== 'search';
+  $('timeline-view').hidden = next !== 'timeline';
+  $('reader').hidden = next === 'import';
+  $('import-view').hidden = next !== 'import';
+  $('sources').hidden = next === 'import';
+  $('shell').classList.remove('reading');
+  if (next === 'timeline' && !timeline.loaded) void loadTimeline();
+  if (next === 'import') void pollImport();
+}
+
+const openEntry = () => [...document.querySelectorAll('.list:not([hidden]) .entry')].find(entry => entry.dataset.item === openId);
+
+function markOpen() {
+  for (const entry of document.querySelectorAll('.entry')) {
+    if (entry.dataset.item === openId) entry.setAttribute('aria-current', 'true');
+    else entry.removeAttribute('aria-current');
+  }
+}
+
+/** Open one item. The list stays as it is; when the person picks another item meanwhile, only the last one shows. */
+async function openItem(item) {
+  const run = ++openRun;
+  openId = item.itemId;
+  markOpen();
+  reader.busy();
+  const pressed = document.activeElement;
+  if (narrow.matches && !$('shell').classList.contains('reading')) {
+    listScroll = window.scrollY;
+    $('shell').classList.add('reading');
+    window.scrollTo(0, 0);
+    // The browser's own Back button leads back to the list. The entry says nothing about the item.
+    history.pushState({ reading: true }, '');
+  }
+  const from = document.activeElement;
+  const result = await session.show(item.itemId);
+  if (run !== openRun || result.ignore) return;
+  if (!result.ok) {
+    reader.error(result.error);
+    return;
+  }
+  const heading = reader.show(result.item);
+  // Go to the item, unless the person moved on to something else while it opened.
+  const now = document.activeElement;
+  if (now === from || now === pressed || now === document.body) heading.focus({ preventScroll: true });
+}
+
+function leaveReader() {
+  if ($('shell').classList.contains('reading')) history.back(); // `popstate` shows the list
+  else openEntry()?.focus();
+}
+
+function showList() {
+  if (!$('shell').classList.contains('reading')) return;
+  $('shell').classList.remove('reading');
+  window.scrollTo(0, listScroll);
+  openEntry()?.focus({ preventScroll: true });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------------------------------------------------
+
+const only = () => (sources.value() ? { source: sources.value() } : {});
+
+/** The same words with another source or other dates. */
+function searchAgain() {
+  if (found) void search(found.query);
+}
+
+async function search(query = box.words()) {
+  const run = ++searchRun;
+  if (!query) {
+    found = null;
+    renderResults();
+    return;
+  }
+  found = { query, items: null, more: false };
+  $('search-status').textContent = '';
+  $('search-results').replaceChildren(createBusy('Searching...'));
+  const result = await session.search({ query, ...only(), ...dayRange(dates.value()) });
+  if (run !== searchRun || result.ignore) return;
+  if (!result.ok) {
+    $('search-results').replaceChildren(createMessage(result.code === 'importing' ? 'Import running' : 'The search did not work', result.error));
+    return;
+  }
+  found = { query, items: result.items, more: result.more };
+  renderResults();
+}
+
+const entryOptions = extra => ({ onOpen: item => { void openItem(item); }, ...extra });
+
+function renderResults() {
+  const host = $('search-results');
+  const status = $('search-status');
+  if (!found) {
+    status.textContent = '';
+    host.replaceChildren(createMessage('Find anything you imported', 'Type a word or two and press Enter. The start of a word is enough.'));
+    return;
+  }
+  const { query, items, more } = found;
+  if (items === null) return; // still searching, or the search failed: that message stays
+  status.textContent = '';
+  if (items.length === 0) {
+    const limited = sources.value() || Object.keys(dates.value()).length > 0;
+    host.replaceChildren(createMessage('Nothing found',
+      limited ? 'Try fewer words, choose Everything, or choose Any date.' : 'Try fewer words, or another word.'));
+    return;
+  }
+  const newest = order.value() === 'date';
+  status.textContent = more ? `The ${items.length} best matches${newest ? ', newest first' : ''}. Add a word to find others.`
+    : `${items.length} ${items.length === 1 ? 'item' : 'items'} found`;
+  const list = document.createElement('ul');
+  list.className = 'entries';
+  list.append(...(newest ? byDate(items) : items).map(item => createEntry(item, entryOptions({ query, when: 'day' }))));
+  host.replaceChildren(list);
+  markOpen();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Timeline
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Load the first or the next page: of the days, or (`undated`) of the items without a date. */
+async function loadTimeline(undated = false) {
+  const state = timeline;
+  const first = !undated && !state.loaded;
+  const button = undated ? $('undated-more') : $('timeline-more');
+  const before = undated ? state.undatedNext : state.next;
+  $('timeline-status').textContent = '';
+  if (first) {
+    state.loaded = true;
+    $('undated').hidden = true;
+    $('undated-items').replaceChildren();
+    button.hidden = true;
+    $('timeline-days').replaceChildren(createBusy('Loading...'));
+  }
+  const label = button.textContent;
+  button.disabled = true;
+  if (!first) button.textContent = 'Loading...';
+  const result = await session.timeline({ ...only(), ...(before ? { before } : {}), ...(undated ? { undated: true } : {}) });
+  button.disabled = false;
+  if (!first) button.textContent = label;
+  if (state !== timeline || result.ignore) return;
+  if (!result.ok) {
+    if (first) {
+      state.loaded = false;
+      $('timeline-days').replaceChildren(createMessage(result.code === 'importing' ? 'Import running' : 'The timeline did not load', result.error));
+    } else $('timeline-status').textContent = result.error;
+    return;
+  }
+  if (undated) {
+    state.undatedLoaded = true;
+    state.undatedNext = result.next;
+    state.undated.push(...result.items);
+  } else {
+    state.next = result.next;
+    state.items.push(...result.items);
+  }
+  renderTimeline();
+  // The pressed button moved down or went away: go on at the first new item.
+  if (!first) [...document.querySelectorAll('#timeline-view .entry')].find(entry => entry.dataset.item === result.items[0]?.itemId)?.focus();
+}
+
+/** All loaded items are grouped again each time, so a day that spans two pages stays one group. */
+function renderTimeline() {
+  const { items, next, undated, undatedNext, undatedLoaded } = timeline;
+  $('timeline-days').replaceChildren(...(items.length > 0
+    ? groupByDay(items).map(([day, group]) => createDay(day, group, entryOptions({})))
+    : [createMessage('Nothing with a date here', sources.value() ? 'Choose Everything to see all sources.' : 'Import an export to fill your timeline.')]));
+  $('timeline-more').hidden = next === null;
+  $('undated').hidden = false;
+  $('undated-items').replaceChildren(...undated.map(item => createEntry(item, entryOptions({ when: 'day' }))));
+  $('undated-none').hidden = !(undatedLoaded && undated.length === 0);
+  const more = $('undated-more');
+  more.hidden = undatedLoaded && undatedNext === null;
+  more.textContent = undatedLoaded ? 'Load more without a date' : 'Show items without a date';
+  markOpen();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------------------------------------------------
+
+function elapsed(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+function importMessage(title, note = '') {
+  $('import-result').hidden = false;
+  if ($('import-state').textContent !== title) $('import-state').textContent = title;
+  $('import-note').hidden = !note;
+  $('import-note').textContent = note;
+}
+
+async function startImport(event) {
+  event.preventDefault();
+  $('import-start').disabled = true;
+  $('import-summary').hidden = $('import-see').hidden = true;
+  importMessage('Starting...');
+  const result = await session.startImport({ path: $('import-path').value, profile: $('import-profile').value });
+  if (result.ignore) return;
+  if (!result.ok) {
+    $('import-start').disabled = false;
+    importMessage('The import did not start', plainError(result.error, 'Check the path and try again.'));
+    return;
+  }
+  timeline = newTimeline();
+  await pollImport((result.warnings ?? []).join(' '));
+}
+
+const IMPORT_STATE = {
+  running: 'Importing...', cancelling: 'Stopping the import...', finalizing: 'Almost done...',
+  succeeded: 'Import finished', cancelled: 'Import cancelled', failed: 'The import did not finish',
+};
+
+async function pollImport(warnings = '') {
+  const result = await session.importStatus();
+  if (result.ignore || !result.ok) return;
+  const { job } = result;
+  const active = job !== null && ['running', 'cancelling', 'finalizing'].includes(job.state);
+  $('import-start').disabled = active;
+  $('import-cancel').hidden = !active || job.state !== 'running';
+  if (job === null) return;
+  importJob = job.jobId;
+  if (active) {
+    importMessage(IMPORT_STATE[job.state], `${elapsed(job.elapsedMs)} so far. Search and Timeline work again when it is finished. ${warnings}`.trim());
+    importTimer ??= setInterval(() => { void pollImport(warnings); }, IMPORT_POLL_MS);
+    return;
+  }
+  clearInterval(importTimer);
+  importTimer = undefined;
+  if (job.state !== 'succeeded') {
+    importMessage(IMPORT_STATE[job.state], job.state === 'cancelled' ? 'Your vault is fine. You can run the import again at any time.'
+      : plainError(job.error, 'Try again.'));
+    return;
+  }
+  importMessage(IMPORT_STATE.succeeded, job.staleCopyWarning ? 'Your second copy does not hold these items yet. Bring it up to date soon.' : '');
+  const rows = [['Added', job.summary?.itemsAdded], ['Already in your vault', job.summary?.itemsAlreadyPresent], ['Skipped', job.summary?.itemsSkipped]];
+  $('import-summary').replaceChildren(...rows.filter(([, value]) => Number.isFinite(value)).map(([name, value]) => {
+    const row = document.createElement('div');
+    const term = document.createElement('dt');
+    const number = document.createElement('dd');
+    term.textContent = name;
+    number.textContent = value.toLocaleString();
+    row.append(term, number);
+    return row;
+  }));
+  $('import-summary').hidden = $('import-see').hidden = false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+const rangeRow = document.createElement('div');
+rangeRow.className = 'tools';
+const segments = document.createElement('div');
+segments.className = 'segments';
+segments.setAttribute('role', 'group');
+segments.setAttribute('aria-label', 'Order');
+segments.append(...order.buttons);
+rangeRow.append(dates.select, segments);
+$('search-tools').append(box.element, rangeRow, dates.own);
+$('sources').append(...sources.buttons);
+
+$('unlock-form').addEventListener('submit', event => { void unlock(event); });
+$('lock').addEventListener('click', () => session.lock());
+for (const button of document.querySelectorAll('[data-go]')) button.addEventListener('click', () => show(button.dataset.go));
+$('timeline-more').addEventListener('click', () => { void loadTimeline(); });
+$('undated-more').addEventListener('click', () => { void loadTimeline(true); });
+$('import-form').addEventListener('submit', event => { void startImport(event); });
+$('import-cancel').addEventListener('click', () => { void session.cancelImport(importJob).then(() => pollImport()); });
+$('import-see').addEventListener('click', () => show('timeline'));
+$('reader').addEventListener('keydown', event => { if (event.key === 'Escape') leaveReader(); });
+window.addEventListener('popstate', showList);
+history.scrollRestoration = 'manual'; // `showList` puts the list back where it was
+
+void session.status();
+$('passphrase').focus();

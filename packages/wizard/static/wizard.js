@@ -161,6 +161,9 @@ function applyState(state) {
     showUnlockBanner(false);
   }
 
+  const openApp = document.getElementById('open-app');
+  if (openApp) openApp.hidden = !state.stepsUnlocked;
+
   if (state.step4Skipped) setStep4Badge('Skipped', true);
 
   // Step 2 UI

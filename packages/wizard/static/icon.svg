@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- BackThought icon: a thought bubble holding a counter-clockwise arrow ("think back"). Source of backthought.ico. -->
+  <rect width="256" height="256" rx="52" fill="#312e81"/>
+  <g fill="#fff">
+    <circle cx="140" cy="108" r="84"/>
+    <circle cx="94" cy="74" r="50"/>
+    <circle cx="172" cy="66" r="50"/>
+    <circle cx="190" cy="126" r="50"/>
+    <circle cx="138" cy="156" r="50"/>
+    <circle cx="80" cy="128" r="48"/>
+    <circle cx="56" cy="204" r="20"/>
+    <circle cx="30" cy="230" r="11"/>
+  </g>
+  <path d="M142 158 A48 48 0 1 0 100 106" fill="none" stroke="#312e81" stroke-width="27"/>
+  <path d="M64 100 H136 L100 146 Z" fill="#312e81"/>
+</svg>

@@ -17,14 +17,17 @@ export class PassphraseHolder {
   #bytes: Buffer | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   readonly #idleMs: number;
+  readonly #onWipe: () => void;
 
-  constructor(idleMs: number = DEFAULT_IDLE_WIPE_MS) {
+  /** `onWipe` runs each time a held passphrase is dropped for good (not when `set` replaces it). */
+  constructor(idleMs: number = DEFAULT_IDLE_WIPE_MS, onWipe: () => void = () => {}) {
     this.#idleMs = idleMs;
+    this.#onWipe = onWipe;
   }
 
   /** Take the passphrase: it is copied into a new unpooled Buffer and `bytes` is zeroed. Starts the idle limit. */
   set(bytes: Uint8Array): void {
-    this.wipe();
+    this.#drop();
     const held = Buffer.alloc(bytes.length);
     held.set(bytes);
     bytes.fill(0);
@@ -54,6 +57,12 @@ export class PassphraseHolder {
 
   /** Zero and drop the held bytes and stop the idle timer. Safe to call more than once. */
   wipe(): void {
+    const held = this.has();
+    this.#drop();
+    if (held) this.#onWipe();
+  }
+
+  #drop(): void {
     clearTimeout(this.#timer);
     this.#timer = undefined;
     this.#bytes?.fill(0);

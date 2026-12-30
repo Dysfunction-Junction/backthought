@@ -44,9 +44,11 @@ export function cliEntry(): string {
   return fileURLToPath(new URL('../bin/backthought.mjs', import.meta.url));
 }
 
-/** `foundry wizard [--vault <dir>] [--timeout <s>] [--no-browser]`. */
+/** `backthought wizard` and `backthought open` (D-28 part B): `[--vault <dir>] [--timeout <s>] [--no-browser]`. */
 export async function runWizardCommand(run: WizardRun, io: CommandIo,
   env: Readonly<Record<string, string | undefined>>, handleSignals: boolean): Promise<number> {
+  const app = run.page === 'app';
+  const command = `backthought ${app ? 'open' : 'wizard'}`;
   let wizard: typeof import('foundry-wizard');
   let handle: Awaited<ReturnType<typeof wizard.startWizard>>;
   try {
@@ -54,6 +56,7 @@ export async function runWizardCommand(run: WizardRun, io: CommandIo,
     const explicitVault = run.vault ?? (env.BACKTHOUGHT_HOME ? env.BACKTHOUGHT_HOME : undefined);
     handle = await wizard.startWizard({
       cliEntry: cliEntry(),
+      page: run.page,
       ...(explicitVault !== undefined ? { vault: explicitVault } : {}),
       env: { ...env },
       wallClockMs: run.timeoutSeconds * 1000,
@@ -65,16 +68,17 @@ export async function runWizardCommand(run: WizardRun, io: CommandIo,
     io.err(errorLine(mapped));
     return mapped.exit;
   }
-  io.out('BackThought setup is running on this computer only. Open this address in your browser:\n\n'
+  io.out(`${app ? 'BackThought' : 'BackThought setup'} is running on this computer only. Open this address in your browser:\n\n`
     + `    ${handle.url}\n\n`
-    + 'The address works once. Closing the last setup tab stops the setup; Ctrl+C stops it here.\n');
+    + (app ? 'The address works once. Closing the last BackThought tab stops it; Ctrl+C stops it here.\n'
+      : 'The address works once. Closing the last setup tab stops the setup; Ctrl+C stops it here.\n'));
   if (run.openBrowser) wizard.openBrowser(handle.url);
   const reason = await handle.closed;
   switch (reason) {
     case 'closed':
       return 0;
     case 'heartbeat':
-      io.err('backthought: notice: the setup page stopped answering, so the setup stopped; run `backthought wizard` again to go on\n');
+      io.err(`backthought: notice: the ${app ? '' : 'setup '}page stopped answering, so ${app ? 'BackThought' : 'the setup'} stopped; run \`${command}\` again to go on\n`);
       return 0;
     case 'timeout':
       io.err(errorLine({ code: 'TIMEOUT', message: `the command passed its time limit of ${run.timeoutSeconds} second(s)`, exit: 2 }));
