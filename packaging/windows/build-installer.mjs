@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { inspectZip } from '../bundle/archive-codec.mjs';
@@ -38,7 +38,8 @@ function parseArgs(argv) {
 }
 
 function isSafeRelPath(relPath) {
-  if (!relPath || relPath.length === 0) return false;
+  // Printable ASCII only: the setup script reads the manifest without a character set.
+  if (!relPath || !/^[\x20-\x7e]+$/u.test(relPath)) return false;
   if (relPath.includes('\0') || relPath.includes('\\') || relPath.includes(':')) return false;
   if (relPath.startsWith('/')) return false;
   const parts = relPath.split('/');
@@ -55,16 +56,25 @@ function verifyManifest(stageDir) {
   assert(existsSync(manifestPath), 'Extracted bundle is missing MANIFEST.sha256');
   const lines = readFileSync(manifestPath, 'utf8').split(/\r?\n/u).filter(Boolean);
   assert(lines.length > 0, 'MANIFEST.sha256 is empty');
+  const listed = new Set();
   for (const line of lines) {
     const m = /^([0-9a-f]{64})  (.+)$/u.exec(line);
     assert(m, `Malformed line in MANIFEST.sha256: ${line}`);
     const [, expectedSha, relPath] = m;
     assert(isSafeRelPath(relPath), `Unsafe path in MANIFEST.sha256: ${relPath}`);
+    assert(!listed.has(relPath), `Duplicate path in MANIFEST.sha256: ${relPath}`);
+    listed.add(relPath);
     const abs = join(stageDir, ...relPath.split('/'));
     assert(existsSync(abs), `Missing file listed in MANIFEST.sha256: ${relPath}`);
     const actualSha = sha256File(abs);
     assert.equal(actualSha, expectedSha, `MANIFEST.sha256 mismatch for ${relPath}`);
   }
+  // Both directions: an unlisted file would be packed without ever being verified.
+  const staged = readdirSync(stageDir, { recursive: true, withFileTypes: true })
+    .filter(entry => !entry.isDirectory())
+    .map(entry => relative(stageDir, join(entry.parentPath, entry.name)).replaceAll('\\', '/'))
+    .filter(relPath => relPath !== 'MANIFEST.sha256');
+  assert.deepEqual(staged.sort(), [...listed].sort(), 'Staged files differ from MANIFEST.sha256');
 }
 
 function scanCompiledExeForBuildPaths(exePath, extraForbiddenStrings) {
@@ -117,6 +127,8 @@ function main() {
   assert(opts.version.length <= 64, `Version exceeds 64 characters: ${opts.version}`);
   const semverMatch = SEMVER_RE.exec(opts.version);
   assert(semverMatch, `Invalid strict SemVer version: ${opts.version}`);
+  // Windows version resources hold 16-bit numbers.
+  assert(semverMatch.slice(1, 4).every(part => Number(part) <= 65535), `Version number above 65535: ${opts.version}`);
   const numericVersion = `${semverMatch[1]}.${semverMatch[2]}.${semverMatch[3]}.0`;
 
   const zipPath = resolve(opts.zip);
@@ -160,7 +172,7 @@ function main() {
     assert.equal(nodeSha, winSpec.binarySha256, 'Staged node.exe SHA-256 mismatch against runtime pin');
     verifyWindowsAuthenticode(nodeExePath, winSpec.authenticodeSubject);
 
-    // Emit flat-layout launcher shim (`<app>\bin\backthought.cmd`) and `current.json` matching install.ps1 conventions.
+    // The only generated file: the launcher shim for PATH and shortcuts. `wx` refuses to replace a verified file.
     const binDir = join(stageDir, 'bin');
     mkdirSync(binDir, { recursive: true });
     const shimBody = [
@@ -169,14 +181,11 @@ function main() {
       '"%~dp0..\\backthought.cmd" %* & exit /b',
       '',
     ].join('\r\n');
-    const currentJsonBody = `{"version":"${opts.version}"}\n`;
 
     scanTextForIdentifiers('bin/backthought.cmd', shimBody);
-    scanTextForIdentifiers('current.json', currentJsonBody);
     scanTextForIdentifiers('packaging/windows/backthought.iss', readFileSync(ISS_TEMPLATE, 'utf8'));
 
-    writeFileSync(join(binDir, 'backthought.cmd'), shimBody, 'utf8');
-    writeFileSync(join(stageDir, 'current.json'), currentJsonBody, 'utf8');
+    writeFileSync(join(binDir, 'backthought.cmd'), shimBody, { encoding: 'utf8', flag: 'wx' });
 
     const compileOut = join(work, 'out');
     mkdirSync(compileOut, { recursive: true });
