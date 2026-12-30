@@ -2,7 +2,7 @@
 // The parts are in app-parts.js, the connection in app-session.js. Nothing of the vault goes into the address, the
 // title, the browser's history or its storage.
 import {
-  byDate, createBusy, createDateRange, createDay, createEntry, createMessage, createOrder, createReader, createSearchBox,
+  createBusy, createDateRange, createDay, createEntry, createMessage, createOrder, createReader, createSearchBox,
   createSourceFilter, dayRange, groupByDay,
 } from './app-parts.js';
 import { createSession, plainError } from './app-session.js';
@@ -28,7 +28,7 @@ const session = createSession({ onLock: showGate, onStop: showStopped, onStatus:
 const reader = createReader($('reader'), { onBack: leaveReader });
 const box = createSearchBox({ onSearch: () => { void search(); } });
 const dates = createDateRange({ onChange: searchAgain });
-const order = createOrder(renderResults);
+const order = createOrder(searchAgain);
 const sources = createSourceFilter(() => {
   timeline = newTimeline();
   changed.add('timeline');
@@ -245,7 +245,7 @@ async function search(query = box.words()) {
   }
   $('search-status').textContent = '';
   $('search-results').replaceChildren(createBusy('Searching...'));
-  const result = await session.search({ query, ...only(), ...dayRange(dates.value()) });
+  const result = await session.search({ query, newest: order.value() === 'date', ...only(), ...dayRange(dates.value()) });
   if (run !== searchRun || result.ignore) return;
   if (!result.ok) {
     $('search-results').replaceChildren(createMessage(result.code === 'importing' ? 'Import running' : 'The search did not work', result.error));
@@ -276,11 +276,11 @@ function renderResults() {
     return;
   }
   const newest = order.value() === 'date';
-  status.textContent = more ? `The ${items.length} best matches${newest ? ', newest first' : ''}. Add a word to find others.`
+  status.textContent = more ? `The ${items.length} ${newest ? 'newest' : 'best'} matches. Add a word to find others.`
     : `${items.length} ${items.length === 1 ? 'item' : 'items'} found`;
   const list = document.createElement('ul');
   list.className = 'entries';
-  list.append(...(newest ? byDate(items) : items).map(item => createEntry(item, entryOptions({ query, when: 'day' }))));
+  list.append(...items.map(item => createEntry(item, entryOptions({ query, when: 'day' }))));
   host.replaceChildren(list);
   markOpen();
 }

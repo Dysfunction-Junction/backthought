@@ -48,35 +48,20 @@ export function dayText(day, options = { weekday: 'long', year: 'numeric', month
 const shortDay = day => dayText(day, { year: 'numeric', month: 'short', day: 'numeric' });
 const timeText = item => timeOf(new Date(item.date));
 
-const timeOf = date => date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-const STAMP = '(\\d{4}-\\d\\d-\\d\\d)(T\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?Z)?(?![\\w:.-])';
-const EVENT_LINE = new RegExp(`^(Start|End): ${STAMP}$`, 'gmu');
-const EVENT_START = new RegExp(`\\bStart: ${STAMP}(?: End: ${STAMP})?`, 'gu');
-const EVENT_END = new RegExp(`\\bEnd: ${STAMP}`, 'gu');
-/** A stored instant as the person's own date and time in words; without a time it is a day. */
-function eventTime(day, time) {
-  const date = new Date(`${day}${time ?? 'T00:00:00Z'}`);
-  if (Number.isNaN(date.getTime())) return `${day}${time ?? ''}`;
-  return time ? `${dayText(localDay(date))}, ${timeOf(date)}` : dayText(day);
-}
-/** The text of a calendar item with its event times in words. The command writes an all-day date as a bare date. */
-export function eventTimes(text) {
-  return text.replace(EVENT_LINE, (_line, label, day, time) => `${label}: ${eventTime(day, time)}${time ? '' : ' (all day)'}`);
-}
+const timeOf = (date, timeZone) => date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone });
+const EVENT_LINE = /^(Start|End): (\d{4}-\d\d-\d\d)(?:T(\d\d:\d\d)(?::\d\d(?:\.\d+)?)?(?:(Z)|( \(.{1,200}\)))?)?$/gmu;
 /**
- * The same for a one-line preview. Its text comes from the search index, where an all-day event is stored as midnight
- * UTC and its end as the day after it. So a midnight start is a day, unless the end has another time.
+ * The text of a calendar item with its event times in words. The command writes three forms: with `Z` it is an instant,
+ * shown in the person's own time; without it is the clock time at the event, with its zone if known, which is never
+ * converted; a bare date is an all-day event.
  */
-export function eventTimesInPreview(text) {
-  const midnight = time => time === undefined || /^T00:00(?::00(?:\.0+)?)?Z$/u.test(time);
-  return text.replace(EVENT_START, (_all, day, time, endDay, endTime) => {
-    const days = midnight(time) && midnight(endTime);
-    const start = `Start: ${eventTime(day, days ? undefined : time)}`;
-    if (endDay === undefined) return start;
-    if (!days) return `${start} End: ${eventTime(endDay, endTime)}`;
-    const last = endTime ? new Date(Date.parse(`${endDay}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10) : endDay;
-    return last > day ? `${start} End: ${eventTime(last)}` : start;
-  }).replace(EVENT_END, (_all, day, time) => `End: ${eventTime(day, time)}`);
+export function eventTimes(text) {
+  return text.replace(EVENT_LINE, (line, label, day, time, instant, zone = '') => {
+    const date = new Date(`${day}T${time ?? '00:00'}Z`);
+    if (Number.isNaN(date.getTime())) return line;
+    if (!time) return `${label}: ${dayText(day)} (all day)`;
+    return `${label}: ${instant ? `${dayText(localDay(date))}, ${timeOf(date)}` : `${dayText(day)}, ${timeOf(date, 'UTC')}${zone}`}`;
+  });
 }
 
 /** `[day, items]` for each day, newest day first. A calendar that starts with an all-day event can arrive between the items of another day. */
@@ -89,9 +74,6 @@ export function groupByDay(items) {
   }
   return [...days].sort(([a], [b]) => (a < b ? 1 : -1));
 }
-
-/** Newest first; items without a date last. */
-export const byDate = items => [...items].sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''));
 
 /** The text as nodes, with each word of `query` marked where a word starts with it. */
 export function marked(text, query = '') {
@@ -120,7 +102,7 @@ export function createEntry(item, { onOpen, query, when }) {
     el('span', { class: 'entry-date', id: `${id}d`, text: date })),
   el('span', { class: 'entry-text' },
     el('span', { class: `source ${item.source}`, id: `${id}s`, text: kindOf(item) }), ' ',
-    el('bdi', { id: `${id}x` }, ...marked(calendar ? eventTimesInPreview(item.snippet) : item.snippet, query)))));
+    el('bdi', { id: `${id}x` }, ...marked(item.snippet, query)))));
 }
 
 export function createDay(day, items, options) {

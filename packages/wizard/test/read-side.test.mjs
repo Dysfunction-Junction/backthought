@@ -4,7 +4,7 @@ import { it } from 'node:test';
 import { LOCKED, readAnswer, readArguments, readInput, readRequest } from '../dist/read-side.js';
 
 process.env.TZ = 'America/Chicago';
-const { eventTimes, eventTimesInPreview } = await import('../static/app-parts.js');
+const { eventTimes } = await import('../static/app-parts.js');
 
 const item = (fields = {}) => ({ itemId: 'gmail:1', source: 'google-takeout/mail', itemDate: '2026-12-08T21:05:00.000Z',
   importedAt: '2026-12-30T10:00:00.000Z', title: 'Tiles', snippet: '', ...fields });
@@ -44,6 +44,13 @@ it('gives the page only the known fields, without control characters or directio
   assert.equal(readAnswer(search, done({ results: [item({ snippet: trick })] })).body.items[0].snippet, 'invoicegpj.exe[31m');
 });
 
+it('the order is a fixed argument, and a timeline preview of a mail is the command\'s own', () => {
+  assert.ok(readArguments(readRequest('search', { query: 'x', newest: true })).includes('--sort=newest'));
+  assert.ok(readArguments(readRequest('search', { query: 'x', newest: 'newest --fts' })).includes('--sort=best'));
+  const { body } = readAnswer({ command: 'timeline' }, done({ items: [item({ snippet: 'From: here on, sage green.' })], next: null }));
+  assert.equal(body.items[0].snippet, 'From: here on, sage green.');
+});
+
 it('every failure is a sentence, and the error line of the command is never passed on', () => {
   for (const code of ['NOT_FOUND', 'BUSY', 'TIMEOUT', 'USAGE', 'NO_VAULT', 'SOMETHING_NEW']) {
     const { body } = readAnswer(search, { code: 2, json: null, errorLine: `backthought: C:\\private\\vault broke [${code}]` });
@@ -67,19 +74,31 @@ it('a search preview of a mail has the sender and the text: no addresses, no dat
   assert.equal(previewOf('... the third bracket stays ...'), '... the third bracket stays ...');
 });
 
-it('event times are the person\'s own date and time in words; an all-day event stays on its day', () => {
+it('an event time with Z is shown in local time, one without is never converted, and a bare date is all day', () => {
   assert.equal(eventTimes('Event: Dentist\nStart: 2027-01-12T15:20:00.000Z\nEnd: 2027-01-12T16:00:00Z\nLocation: Start: 2027-01-12'),
     'Event: Dentist\nStart: Tuesday, January 12, 2027, 9:20 AM\nEnd: Tuesday, January 12, 2027, 10:00 AM\nLocation: Start: 2027-01-12');
+  assert.equal(eventTimes('Start: 2026-12-22T09:00:00 (America/Chicago)\nEnd: 2026-12-22T23:30:00 (Asia/Tokyo)'),
+    'Start: Tuesday, December 22, 2026, 9:00 AM (America/Chicago)\nEnd: Tuesday, December 22, 2026, 11:30 PM (Asia/Tokyo)');
+  // 2:30 AM does not exist on this day in this time zone: a clock time is not looked up in it.
+  assert.equal(eventTimes('Start: 2026-03-08T02:30:00\nEnd: 2026-03-08T03:00:00'),
+    'Start: Sunday, March 8, 2026, 2:30 AM\nEnd: Sunday, March 8, 2026, 3:00 AM');
   assert.equal(eventTimes('Start: 2026-12-24\nEnd: 2026-12-26'),
     'Start: Thursday, December 24, 2026 (all day)\nEnd: Saturday, December 26, 2026 (all day)');
   assert.equal(eventTimes('Start: 2026-99-99T00:00:00Z\nStart: soon'), 'Start: 2026-99-99T00:00:00Z\nStart: soon');
+});
 
-  assert.equal(eventTimesInPreview('Dentist Start: 2027-01-12T15:20:00.000Z End: 2027-01-12T16:00:00.000Z Location: X'),
-    'Dentist Start: Tuesday, January 12, 2027, 9:20 AM End: Tuesday, January 12, 2027, 10:00 AM Location: X');
-  // In the index an all-day event is midnight UTC, and its end is the next day.
-  assert.equal(eventTimesInPreview('Trip Start: 2026-12-24T00:00:00.000Z End: 2026-12-25T00:00:00.000Z'), 'Trip Start: Thursday, December 24, 2026');
-  assert.equal(eventTimesInPreview('Trip Start: 2026-12-24T00:00:00.000Z End: 2026-12-27T00:00:00.000Z'),
-    'Trip Start: Thursday, December 24, 2026 End: Saturday, December 26, 2026');
-  assert.equal(eventTimesInPreview('Call Start: 2026-12-24T00:00:00.000Z End: 2026-12-24T01:00:00.000Z'),
-    'Call Start: Wednesday, December 23, 2026, 6:00 PM End: Wednesday, December 23, 2026, 7:00 PM');
+it('a calendar preview has no event times, also when a cut left a part of one', () => {
+  const calendar = snippet => previewOf(snippet, { source: 'google-takeout/calendar', title: 'Home' });
+  const stamp = '2027-01-12T09:20:00.000Z';
+  assert.equal(calendar(`Calendar: Home Event: Dentist Start: ${stamp} End: ${stamp} Location: Fennimore Dental`), 'Event: Dentist Location: Fennimore Dental');
+  assert.equal(calendar(`Event: Trip Start: 2026-12-24 End: ${stamp}`), 'Event: Trip');
+  for (let at = 0; at < stamp.length; at++) {
+    if (/\d/u.test(stamp[at])) assert.equal(calendar(`... ${stamp.slice(at)} Location: Office`), '... Location: Office', `cut at the start: ${at}`);
+    assert.equal(calendar(`Event: Dentist Start: ${stamp.slice(0, at)}...`), 'Event: Dentist ...', `cut at the end: ${at}`);
+    assert.equal(calendar(`Event: Dentist End: ${stamp.slice(0, at)} ...`), 'Event: Dentist ...', `cut at the end: ${at}`);
+  }
+  assert.equal(calendar('Event: Dentist Start ...'), 'Event: Dentist ...');
+  assert.equal(calendar(`Event: Dentist Start: ${stamp} End: ${stamp.slice(0, 13)} ...`), 'Event: Dentist ...');
+  assert.equal(calendar(`Event: Dentist Start: ${stamp} ...`), 'Event: Dentist ...');
+  assert.equal(calendar('Event: Weekend 2026 plans'), 'Event: Weekend 2026 plans');
 });

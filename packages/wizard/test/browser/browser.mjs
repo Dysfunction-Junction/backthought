@@ -147,6 +147,36 @@ class Page {
     await sleep(30);
     await this.searched();
   }
+  /** The visible texts whose contrast with what is behind them is under WCAG AA. Off controls do not count (WCAG 1.4.3). */
+  lowContrast() {
+    return this.js(() => {
+      const colors = text => [...text.matchAll(/rgba?\(([^)]+)\)/gu)].map(([, parts]) => { const [r, g, b, a = 1] = parts.split(/[\s,/]+/u).map(Number); return [r, g, b, a]; });
+      const over = ([r, g, b, a], below) => [r, g, b].map((part, i) => part * a + below[i] * (1 - a));
+      const light = rgb => rgb.map(part => part / 255).map(part => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, part, i) => sum + part * [0.2126, 0.7152, 0.0722][i], 0);
+      const behind = node => { // every color that can be behind it: a gradient has several
+        let below = node.parentElement ? behind(node.parentElement) : [[255, 255, 255]];
+        const { backgroundColor, backgroundImage } = getComputedStyle(node);
+        below = below.map(rgb => over(colors(backgroundColor)[0], rgb));
+        const stops = colors(backgroundImage);
+        return stops.length ? stops.flatMap(stop => below.map(rgb => over(stop, rgb))) : below;
+      };
+      const low = [];
+      let seen = 0;
+      for (const node of document.body.querySelectorAll('*')) {
+        if (![...node.childNodes].some(child => child.nodeType === 3 && child.data.trim()) || !node.checkVisibility()
+          || node.closest(':disabled, .disabled-option, .sr-only, svg')) continue;
+        seen++;
+        const style = getComputedStyle(node);
+        const needed = parseFloat(style.fontSize) >= 24 ? 3 : 4.5;
+        for (const back of behind(node)) {
+          const [a, b] = [light(over(colors(style.color)[0], back)), light(back)].sort((x, y) => y - x);
+          if ((a + 0.05) / (b + 0.05) < needed) low.push(`${node.tagName}.${node.className} ${((a + 0.05) / (b + 0.05)).toFixed(2)}`);
+        }
+      }
+      return seen ? [...new Set(low)] : ['no text found'];
+    });
+  }
   sideways() { return this.js('document.documentElement.scrollWidth - document.documentElement.clientWidth'); }
 }
 

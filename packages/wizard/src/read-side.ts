@@ -22,11 +22,11 @@ const SOURCES = {
 export type ReadSource = keyof typeof SOURCES;
 
 export type ReadRequest =
-  | { command: 'search'; query: string; source?: ReadSource; from?: string; until?: string }
+  | { command: 'search'; query: string; newest?: boolean; source?: ReadSource; from?: string; until?: string }
   | { command: 'timeline'; source?: ReadSource; before?: string; undated?: boolean }
   | { command: 'show'; itemId: string };
 
-/** The search command ranks by match only, so the page sorts these by date itself (it says when there are more). */
+/** The page says when there are more. */
 export const SEARCH_LIMIT = 100;
 export const TIMELINE_LIMIT = 50;
 /** `show` prints at most 1 MiB of text; JSON can make one byte six. */
@@ -52,7 +52,7 @@ export function readRequest(command: ReadCommand, payload: Readonly<Record<strin
   if (source !== undefined && !isSource(source)) return 'Choose one of the listed sources.';
   const only = source === undefined ? {} : { source };
   if (command === 'search') {
-    const { query, from, until } = payload;
+    const { query, from, until, newest } = payload;
     if (typeof query !== 'string') return 'Type what you are looking for.';
     if (query.length > MAX_QUERY_CHARS) return 'That search is too long. Use fewer words.';
     if ((from !== undefined && !instant(from)) || (until !== undefined && !instant(until))) return 'Choose a valid date.';
@@ -60,6 +60,7 @@ export function readRequest(command: ReadCommand, payload: Readonly<Record<strin
       command,
       // One line of valid text: stdin is read line by line. Punctuation and spaces do not change a plain search.
       query: query.replace(/[\u0000-\u001f\u007f-\u009f]|\p{Cs}/gu, ' '),
+      ...(newest === true ? { newest } : {}),
       ...only,
       ...(from !== undefined ? { from } : {}),
       ...(until !== undefined ? { until } : {}),
@@ -82,7 +83,7 @@ export function readArguments(request: ReadRequest): string[] {
   const source = request.source === undefined ? [] : [`--source=${SOURCES[request.source]}`];
   if (request.command === 'search') {
     for (const date of [request.from, request.until]) if (date !== undefined && !instant(date)) throw new Error('invalid date');
-    return ['--query-stdin', `--limit=${SEARCH_LIMIT}`, ...source,
+    return ['--query-stdin', `--limit=${SEARCH_LIMIT}`, `--sort=${request.newest === true ? 'newest' : 'best'}`, ...source,
       ...(request.from !== undefined ? [`--from=${request.from}`] : []),
       ...(request.until !== undefined ? [`--until=${request.until}`] : [])];
   }
@@ -145,21 +146,30 @@ const TIMELINE_SNIPPET_CHARS = 200;
 
 /**
  * A list entry is small and shows the title and the date already, so a preview drops them, and of a mail's header lines
- * (with full addresses) it keeps the sender's name. `text` is one line; a search preview can start and end anywhere.
+ * (with full addresses) it keeps the sender's name. `text` is one line; a search preview can start and end anywhere. The
+ * timeline's preview of a mail starts at its body already.
  */
 function preview(item: NonNullable<ReturnType<typeof listed>>, text: string): string {
   const cut = text.startsWith('... ');
   let rest = cut ? text.slice(4) : text;
   const first = `${TITLE_LABELS[item.source]}: ${item.title}`;
-  if (item.source === 'calendar') {
-    // A cut can leave a piece of a date at either end; the page can only put a whole one in words.
-    rest = rest.replace(/^[\dT:.-]*\dZ (?=\S)/u, '').replace(/ ?\b(?:Start|End):(?: [\dT:.-]*)? \.\.\.$/u,
-      end => (/\d{4}-\d\d-\d\d \.\.\.$/u.test(end) ? end : ' ...'));
-  }
+  if (item.source === 'calendar') rest = withoutStamps(rest, cut);
   const titled = item.title !== '' && rest.startsWith(first);
   if (titled) rest = rest.slice(first.length).trim();
   if (item.source === 'mail') return mailPreview(item, rest, first, cut);
   return cut && !titled ? `... ${rest}` : rest;
+}
+
+/**
+ * A calendar preview without its "Start:" and "End:" times. It comes from the search index, which stores a clock time
+ * with a time zone as if it were UTC, so any time shown from there could be wrong. A cut can leave a part of one at
+ * either end. The reader shows the times.
+ */
+function withoutStamps(text: string, cut: boolean): string {
+  return (cut ? text.replace(/^\d[\dT:.-]*Z(?: |$)/u, '') : text)
+    .replace(/(?:\b(?:Start|End)(?::? ?[\dT:.-]*Z?)? ?)+\.\.\.$/u, '...')
+    .replace(/\b(?:Start|End): \d{4}-\d\d-\d\d(?:T[\d:.]+Z?)?(?: |$)/gu, '')
+    .trimEnd();
 }
 
 const GMAIL_LABEL = '(?:inbox|sent|opened|unread|important|starred|archived|drafts?|spam|trash|chats?|category [a-z]+)';
@@ -201,7 +211,7 @@ function listedAll(command: ReadCommand, values: unknown) {
     let snippet = clean((value as Record<string, unknown>).snippet).replace(/\s+/gu, ' ').trim();
     // The timeline cuts at 200 characters, often inside a word.
     if (command === 'timeline' && [...snippet].length >= TIMELINE_SNIPPET_CHARS - 1) snippet = snippet.replace(/ \S*$/u, ' ...');
-    items.push({ ...item, snippet: preview(item, snippet) });
+    items.push({ ...item, snippet: command === 'timeline' && item.source === 'mail' ? snippet : preview(item, snippet) });
   }
   return items;
 }

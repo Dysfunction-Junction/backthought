@@ -26,9 +26,10 @@ before(async () => {
   const user = join(dir, 'user');
   mkdirSync(user);
   env = { ...process.env, HOME: user, USERPROFILE: user, LOCALAPPDATA: user, XDG_CONFIG_HOME: user, XDG_DATA_HOME: user };
+  browser = await openBrowser(); // before the change of the user folders, which it needs
+  Object.assign(process.env, env);
   await makeDemoVault(dir);
   writeFileSync(join(dir, 'broken.zip'), 'This is not a zip file.');
-  browser = await openBrowser();
 });
 after(async () => {
   await browser?.close();
@@ -106,7 +107,8 @@ test('`backthought open`: unlock, search, open an item, timeline, lock; it stops
   assertEmpty(await lockedText(page));
   assertQuiet(page);
   await page.close();
-  assert.equal(await ended, 0, out.replaceAll(/http\S+/gu, '<address>'));
+  assert.equal(await ended, 0, 'the command ended well');
+  assert.doesNotMatch(out, /don't|bread|minutes|kitchen|passphrase|fieldling/iu, 'the command prints nothing from the vault');
 });
 
 test('the list stays in place, only the last picked item shows, and a new search or filter closes an item that it does not hold', async t => {
@@ -130,6 +132,12 @@ test('the list stays in place, only the last picked item shows, and a new search
   assert.match(await page.text('#search-results'), /Nothing found/u);
   assert.equal(await page.text('#reader'), 'Choose an item to read it here.');
   assert.equal(await page.js("document.querySelectorAll('.entry[aria-current]').length"), 0);
+
+  await page.search('your');
+  await page.js("document.querySelectorAll('.segment')[1].click()");
+  await sleep(30);
+  await page.searched();
+  assert.equal((await page.titles())[0], 'Your order is ready to collect', 'newest first, by the command');
 
   await page.go('timeline');
   await page.openItem('Menu for the 24th');
@@ -236,15 +244,37 @@ test('360 px: one column, nothing sideways, and Back returns to the same place i
   assert.ok(await page.sideways() <= 0, 'setup, with every part of every step');
 });
 
+test('text contrast is at least WCAG AA in every view and in every part of the setup', async t => {
+  const { page } = await start(t);
+  assert.deepEqual(await page.lowContrast(), [], 'locked');
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.search('minutes');
+  await page.openItem('Minutes of all meetings');
+  assert.deepEqual(await page.lowContrast(), [], 'search and reader');
+  for (const view of ['timeline', 'import']) {
+    await page.go(view);
+    assert.deepEqual(await page.lowContrast(), [], view);
+  }
+  await page.open(await page.js("location.origin + '/setup'"));
+  await page.js("for (const node of document.querySelectorAll('[hidden]')) node.hidden = false; for (const node of document.querySelectorAll('details')) node.open = true");
+  assert.deepEqual(await page.lowContrast(), [], 'setup');
+  // The check itself finds a bad pair.
+  await page.js("document.querySelector('h1').style.setProperty('color', '#222')");
+  assert.ok((await page.lowContrast()).length > 0);
+});
+
 test('a calendar is one item, and its event times are in words, in local time', async t => {
   const { page } = await unlocked(t);
   await page.search('dentist');
   assert.match(await page.text('#search-results'), /From Dec 10, 2026[^]*Whole calendar/u);
-  assert.match(await page.text('#search-results'), /Start: Tuesday, January 12, 2027, 3:20 AM/u);
+  const preview = await page.text('#search-results');
+  assert.match(preview, /Event: Dentist/u);
+  assert.doesNotMatch(preview, /Start|End:|\d\d:\d\d|2027/u, 'the index does not know the time zone, so a preview has no times');
   await page.openItem('Home');
   const text = await page.text('#reader');
   assert.match(text, /WHOLE CALENDAR\s+First event: Thursday, December 10, 2026/u);
   assert.match(text, /Event: Walk with Tobin\nStart: Sunday, December 27, 2026, 4:00 AM\n/u);
+  assert.match(text, /Event: Kitchen worktop is fitted\nStart: Wednesday, January 13, 2027 \(all day\)/u);
   assert.doesNotMatch(text, /\d{4}-\d\d-\d\d/u);
 });
 
@@ -346,6 +376,21 @@ test('an import goes on after a lock; the lock screen says so without details, a
   assert.equal(closed, false, 'the server waits for the import');
   release();
   await until(() => closed, 'the end of the server', 30_000);
+});
+
+test('an import also goes on after the idle limit locks the page', async t => {
+  const { page, server, release } = await unlocked(t, { hold: true, idleWipeMs: 4000 });
+  await startImport(page, 'later.zip');
+  await until(() => server.children.hasProtectedRunning, 'the import process');
+  await page.until("document.getElementById('gate-import').checkVisibility()", 'the idle lock', 20_000);
+  assert.equal(server.passphrase.has(), false);
+  assert.equal(server.children.hasProtectedRunning, true);
+  assertEmpty(await lockedText(page));
+  release();
+  await page.until("/has ended/.test(document.getElementById('gate-import').innerText)", 'the end of the import');
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.search('grout');
+  assert.ok((await page.titles()).includes('Grout'), 'the import finished');
 });
 
 test('two tabs: a lock or a close in one clears the other at once', async t => {
