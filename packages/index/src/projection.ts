@@ -5,7 +5,7 @@ import type { SqlDriver } from './driver.ts';
 import { integer, object, optionalString, string } from './event.ts';
 import { isGraphEvent, projectGraph } from './graph.ts';
 import { OLDER_SCHEMA_VERSIONS, SCHEMA_SQL, SCHEMA_VERSION } from './schema.ts';
-import { importDate } from './search.ts';
+import { importDate, itemDate } from './search.ts';
 import { chunkText, MAX_CHUNKS } from './text.ts';
 
 type Replay = ReturnType<typeof openVaultReplay>;
@@ -233,11 +233,11 @@ function projectEvent(stmts: Statements, { event, seq, keyId }: Event): void {
   } else if (itemId !== null && body) {
     const blob = string(body.blob, 'blob id');
     if (!/^[0-9a-f]{64}$/u.test(blob)) throw new IndexError('PROJECTION', 'Invalid blob id.');
-    const sourceAt = optionalString(body.source_ts, 'source timestamp');
+    // A date that cannot be read must not stop the index: the item is undated.
     stmts.insertItem.run(itemId, seq, string(event.source, 'source'), string(profile, 'profile'), string(collection, 'collection'),
       optionalString(event.tier ?? body.tier, 'tier') ?? 'public', optionalString(event.sensitivity, 'sensitivity'),
       optionalString(body.title, 'title'), optionalString(body.path, 'path'), optionalString(body.mime, 'mime'),
-      body.size === undefined ? null : integer(body.size, 'size'), sourceAt === null ? null : importDate(sourceAt),
+      body.size === undefined ? null : integer(body.size, 'size'), itemDate(body.source_ts),
       importDate(string(event.ts, 'timestamp')), blob, keyId);
     if (body.place !== undefined) {
       const place = object(body.place, 'place');
@@ -249,7 +249,7 @@ function projectEvent(stmts: Statements, { event, seq, keyId }: Event): void {
   }
 }
 
-function* clearingFrames(replay: Replay, location: Blob['location'], status: { complete: boolean; failure?: { error: unknown } }) {
+export function* clearingFrames(replay: Replay, location: Blob['location'], status: { complete: boolean; failure?: { error: unknown } }) {
   try {
     for (const frame of replay.streamBlob(location)) {
       try {

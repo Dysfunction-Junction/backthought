@@ -123,16 +123,16 @@ test('two-pass rebuild equals real incremental batches across every table after 
   const result = sync();
   assert.equal(result.skipped, 2);
   assert.equal(result.hiddenChanged, true);
-  assert.equal(search(incremental, 'cobalt OR copper OR lantern').length, 0);
+  assert.equal(search(incremental, 'cobalt OR copper OR lantern', { fts: true }).length, 0);
   assert.throws(() => searchIndex(options, 'cobalt'), /Working index is stale/);
   assert.equal(updateIndex(options).skipped, 2);
   assert.deepEqual(searchIndex(options, 'amber', {
-    from: '2026-01-30', until: '2026-03-01', profile: 'other', collection: 'test-extra',
+    importedFrom: '2026-01-30', importedUntil: '2026-03-01', profile: 'other', collection: 'test-extra',
     tier: 'restricted', source: 'test/export',
   }).map(({ item_id, source, imported_at }) => [item_id, source, imported_at]),
   [['other', 'test/export', '2026-02-01T00:00:00.000Z']]);
-  assert.equal(searchIndex(options, 'amber', { until: '2026-02-01' })[0].event_seq, 2);
-  assert.equal(searchIndex(options, 'cobalt OR copper OR lantern').length, 0);
+  assert.equal(searchIndex(options, 'amber', { importedUntil: '2026-02-01' })[0].event_seq, 2);
+  assert.equal(searchIndex(options, 'cobalt OR copper OR lantern', { fts: true }).length, 0);
   assert.notEqual(catalog(options).active, first);
   assert.equal(vault.unlock().keyring.keys.find(key => key.key_id === first).state, 'destroyed');
   const rebuilt = readGeneration(vault, options, db => canonical(db));

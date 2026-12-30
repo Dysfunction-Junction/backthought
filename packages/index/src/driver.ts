@@ -24,7 +24,8 @@ type Addon = new (path: string, options: { fileMustExist: boolean; timeout: numb
 
 export class IndexError extends Error {
   constructor(
-    public readonly code: 'ADDON' | 'KEY' | 'FORMAT' | 'CONFIG' | 'EXTENSION' | 'PLAIN_POLICY' | 'PROJECTION' | 'KEYRING_OLDER',
+    public readonly code: 'ADDON' | 'KEY' | 'FORMAT' | 'CONFIG' | 'EXTENSION' | 'PLAIN_POLICY' | 'PROJECTION' | 'KEYRING_OLDER'
+      | 'QUERY' | 'QUERY_WORDS',
     message: string,
   ) {
     super(message);
