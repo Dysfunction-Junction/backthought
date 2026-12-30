@@ -571,6 +571,22 @@ test('import status: when there is no import any more, the questions stop', asyn
   assert.equal(await page.shows('#import-result'), false);
 });
 
+test('import status: a lock while "Cancel" waits for its answer ends the questions', async t => {
+  const { page } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  await page.hold('/api/import/cancel', 'cancel');
+  await page.click('#import-cancel');
+  await page.waits('cancel');
+  await page.click('#lock');
+  await sleep(300);
+  const asked = await page.asked('/api/import/status');
+  await page.release('cancel');
+  await sleep(1500);
+  assert.equal(await page.asked('/api/import/status'), asked);
+  assert.equal(await page.js("document.getElementById('import-state').textContent + document.getElementById('import-summary').textContent"), '');
+});
+
 /** Choose a preset at a given time; what the page asks the search for then. */
 async function choosing(t) {
   const { page } = await unlocked(t);

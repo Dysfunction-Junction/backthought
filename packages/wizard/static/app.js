@@ -528,7 +528,7 @@ for (const button of document.querySelectorAll('[data-go]')) button.addEventList
 $('timeline-more').addEventListener('click', () => { void loadTimeline(); });
 $('undated-more').addEventListener('click', () => { void loadTimeline(true); });
 $('import-form').addEventListener('submit', event => { void startImport(event); });
-$('import-cancel').addEventListener('click', () => { void session.cancelImport(importJob).then(() => pollImport()); });
+$('import-cancel').addEventListener('click', () => { void session.cancelImport(importJob).then(result => { if (!result.ignore) void pollImport(); }); });
 $('import-see').addEventListener('click', () => show('timeline'));
 $('reader').addEventListener('keydown', event => { if (event.key === 'Escape') leaveReader(); });
 window.addEventListener('popstate', showList);

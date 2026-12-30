@@ -159,7 +159,7 @@ for (const [name, how] of [['lock', ({ post }) => post('/api/lock')], ['close', 
     await until(() => page.server.children.running === 1, 'the check');
     await how(page); // nothing is held yet
     const { status, json } = await unlock;
-    assert.deepEqual([status, json.code], [401, 'locked']);
+    assert.deepEqual([status, json.code], [401, 'passphrase_required']);
     assert.equal(page.server.passphrase.has(), false);
   });
 }
@@ -172,7 +172,7 @@ it('a lock while an unlock waits for a read wins too', async t => {
   const unlock = post('/api/unlock', { passphrase: DEMO_PASSPHRASE });
   await pause(100);
   await post('/api/lock');
-  assert.equal((await unlock).json.code, 'locked');
+  assert.equal((await unlock).json.code, 'passphrase_required');
   assert.equal((await read).json.code, 'locked');
   assert.equal(server.passphrase.has(), false);
 });
@@ -202,7 +202,7 @@ it('an import that waits for a read does not start after a lock, also when the v
   await pause(100);
   server.passphrase.wipe(); // the lock, and at once the next unlock
   server.passphrase.set(Buffer.from(SECRET));
-  assert.equal((await start).json.code, 'locked');
+  assert.equal((await start).json.code, 'passphrase_required');
   assert.equal((await read).json.code, 'locked');
   assert.equal(server.children.hasProtectedRunning, false);
 });

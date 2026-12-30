@@ -438,7 +438,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   /** False, with the answer sent, if the vault was locked or the page went away since the request came. */
   const stillWanted = (lockedAt: number, response: ServerResponse): boolean => {
     if (lockCount === lockedAt && !closing && !response.destroyed) return true;
-    sendJson(response, LOCKED.status, LOCKED.body);
+    sendJson(response, 401, { ok: false, code: 'passphrase_required', error: 'Enter your passphrase to continue.' }); // both pages know it
     return false;
   };
 
