@@ -96,6 +96,15 @@ try {
   const { results: hits } = JSON.parse(search.stdout);
   assert.ok(Array.isArray(hits) && hits.length > 0, 'expected search results');
 
+  // A-70: the timeline and one item, under the same preload.
+  for (const argv of [['timeline', '--undated'], ['show', hits[0].itemId]]) {
+    const read = runNode(['--import', PRELOAD_URL, BIN, ...argv, '--vault', home, '--passphrase-stdin', '--json'], {
+      stdin: PASSPHRASE + '\n',
+      env: offlineEnv,
+    });
+    assert.equal(read.status, 0, `${argv[0]} failed: ${read.stderr}`);
+  }
+
   const attempts = readFileSync(attemptLog, 'utf8').trim();
   assert.equal(attempts, '', `offline preload recorded network attempts:\n${attempts}`);
   console.log(JSON.stringify({ gate: 'cli-offline-preload', os: process.platform, attempts: 0, imported: summary.itemsAdded, hits: hits.length }));
@@ -126,6 +135,8 @@ try {
       ['init', ['init', '--vault', straceHome, '--passphrase-stdin']],
       ['import', ['import', archiveDir, '--vault', straceHome, '--passphrase-stdin', '--json']],
       ['search', ['search', 'Synthetic', '--vault', straceHome, '--passphrase-stdin', '--json']],
+      ['timeline', ['timeline', '--undated', '--vault', straceHome, '--passphrase-stdin', '--json']],
+      ['show', ['show', hits[0].itemId, '--vault', straceHome, '--passphrase-stdin', '--json']],
     ]) {
       const tracePath = join(root, `strace-${step}.log`);
       const traced = spawnSync(

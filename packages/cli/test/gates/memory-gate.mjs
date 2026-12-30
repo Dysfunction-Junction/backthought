@@ -31,6 +31,10 @@ const CEILINGS_MIB = {
   'import:recovery': 256,
   'search:passphrase': 256,
   'search:recovery': 192,
+  // A-70: the same reader as search; show also parses the first 8 MiB of the item.
+  'timeline:recovery': 192,
+  'show:recovery': 192,
+  'show:passphrase': 256,
   'index-rebuild:passphrase': 256,
   'index-rebuild:recovery': 256,
   'vault-verify:none': 128,
@@ -122,6 +126,31 @@ try {
   assert.equal(searchRec.status, 0, `search (recovery) failed: ${searchRec.stderr}`);
   assert.ok(JSON.parse(searchRec.stdout).results.length > 0);
   results.push(checkMeasurement('search', 'recovery', searchRec));
+
+  // 3b. timeline and show (recovery key, the `search` ceiling; A-70). The shown mail is larger than the 8 MiB that is
+  // parsed, and its text is larger than the 1 MiB that is shown.
+  // Its own home: the later steps measure the same vault as before.
+  const homeLarge = join(root, 'home-large');
+  cpSync(homeRec, homeLarge, { recursive: true });
+  const largeArchive = join(root, 'large.zip');
+  const largeMail = `From 7000@xxx Tue Apr 11 14:30:00 +0000 2023\r\nSubject: TEST ONLY drelvanor\r\n\r\n${'Synthetic text line.\r\n'.repeat(700_000)}`;
+  await writeZipArchive(largeArchive, [{ path: 'Takeout/Mail/Large.mbox', data: Buffer.from(largeMail, 'utf8'), compression: 'store' }]);
+  const largeImport = measureCliPeakRss(['import', largeArchive, '--vault', homeLarge, '--recovery-key-stdin', '--json'], { stdin: recoveryKey + '\n' });
+  assert.equal(largeImport.status, 0, `large import failed: ${largeImport.stderr}`);
+  const timelineRec = measureCliPeakRss(['timeline', '--undated', '--limit', '1000', '--vault', homeLarge, '--recovery-key-stdin', '--json'], {
+    stdin: recoveryKey + '\n',
+  });
+  assert.equal(timelineRec.status, 0, `timeline failed: ${timelineRec.stderr}`);
+  const largeItem = JSON.parse(timelineRec.stdout).items.find(item => item.title === 'TEST ONLY drelvanor');
+  assert.ok(largeItem, 'the large mail is on the timeline');
+  results.push(checkMeasurement('timeline', 'recovery', timelineRec));
+  const showRec = measureCliPeakRss(['show', largeItem.itemId, '--vault', homeLarge, '--recovery-key-stdin', '--json'], { stdin: recoveryKey + '\n' });
+  assert.equal(showRec.status, 0, `show failed: ${showRec.stderr}`);
+  assert.equal(JSON.parse(showRec.stdout).truncated, true);
+  results.push(checkMeasurement('show', 'recovery', showRec));
+  const showPass = measureCliPeakRss(['show', largeItem.itemId, '--vault', homeLarge, '--passphrase-stdin', '--json'], { stdin: PASSPHRASE + '\n' });
+  assert.equal(showPass.status, 0, `show (passphrase) failed: ${showPass.stderr}`);
+  results.push(checkMeasurement('show', 'passphrase', showPass));
 
   // 4. index rebuild (passphrase, then recovery)
   const rebuildPass = measureCliPeakRss(['index', 'rebuild', '--vault', homePass, '--passphrase-stdin'], {

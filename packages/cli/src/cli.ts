@@ -40,7 +40,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import process from 'node:process';
 import { isatty } from 'node:tty';
 import { Worker } from 'node:worker_threads';
-import { HELP, isKeyed, isTool, parseCommandLine, TOOL_HELP } from './args.ts';
+import { HELP, isKeyed, isTool, parseCommandLine, parseCursor, TOOL_HELP } from './args.ts';
 import type { ParsedCommand } from './args.ts';
 import {
   COLLECTION_REKEY_FINISHED_GUIDANCE, executeCommand, homePaths, INIT_MARKER, initMarkerContent, INIT_PREFIX,
@@ -52,7 +52,7 @@ import { CliError, debugText, errorLine, mapError, usage } from './errors.ts';
 import { withFixedFileErrors } from './files.ts';
 import { acquireLock, LOCK_NAME, RECOVERY_NAME } from './lock.ts';
 import type { HeldLock } from './lock.ts';
-import { promptHidden, readOneSecret, readSecretAndFields, readTwoSecrets } from './secrets.ts';
+import { promptHidden, readOneSecret, readSecretAndFields, readSecretAndValue, readTwoSecrets } from './secrets.ts';
 import type { Cancellable, PromptIo, StdinFields, StdinRead } from './secrets.ts';
 import { runCheckCommand, runWizardCommand } from './wizard.ts';
 
@@ -145,10 +145,20 @@ async function promptNew(terminal: PromptIo, track: (pending: Cancellable) => vo
  */
 async function readSecrets(run: Run, fd: number, terminal: PromptIo, secrets: CommandSecrets,
   track: (read: StdinRead) => void, trackPrompt: (pending: Cancellable) => void,
-  stdinFields?: StdinFields): Promise<CommandRequest['credential']> {
+  stdinFields?: StdinFields & { value?: string }): Promise<CommandRequest['credential']> {
   // P-2d (A-57): an ISO export with the keyring records an event, so it reads the current credential.
   if (run.command === 'vault export-iso' && run.includeKeyring === true) {
     return readCurrentCredential(run, fd, terminal, secrets, track, trackPrompt);
+  }
+  if (run.valueStdin) {
+    const { secret, value } = await readSecretAndValue(fd, track);
+    if (stdinFields !== undefined) stdinFields.value = value;
+    if (run.recoveryKeyStdin) {
+      secrets.recoveryKey = secret;
+      return 'recovery';
+    }
+    secrets.passphrase = secret;
+    return 'passphrase';
   }
   switch (run.command) {
     case 'vault verify':
@@ -646,6 +656,9 @@ export async function runCli(argv: readonly string[], options: RunOptions = {}):
       json: run.json,
       path: run.path,
       query: run.query,
+      itemId: run.itemId,
+      before: run.before,
+      undated: run.undated,
       targetProfile: run.targetProfile,
       targetCollection: run.targetCollection,
       rekeyCollection: run.rekeyCollection,
@@ -718,13 +731,18 @@ export async function runCli(argv: readonly string[], options: RunOptions = {}):
         } else checkHome(run, home, env); // again under the lock
       });
     }
-    const stdinFields: StdinFields = {};
+    const stdinFields: StdinFields & { value?: string } = {};
     const credential = await readSecrets(run, stdinFd, terminal, secrets, read => { pendingRead = read; }, trackPrompt, stdinFields);
     pendingRead = undefined;
     pendingPrompt = undefined;
     if (run.fieldsStdin) {
       if (run.command === 'profile add' && stdinFields.displayName !== undefined) request.displayName = stdinFields.displayName;
       if (run.command === 'consent record' && stdinFields.note !== undefined) request.note = stdinFields.note;
+    }
+    if (stdinFields.value !== undefined) {
+      if (run.command === 'search') request.query = stdinFields.value;
+      if (run.command === 'show') request.itemId = stdinFields.value;
+      if (run.command === 'timeline') request.before = parseCursor(stdinFields.value, run.undated === true);
     }
     request.credential = isKeyed(run.command, { includeKeyring: run.includeKeyring === true }) || run.command === 'vault rekey'
       ? credential : undefined;

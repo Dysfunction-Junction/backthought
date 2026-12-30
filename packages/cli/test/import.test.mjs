@@ -77,7 +77,7 @@ test('first import into a fresh init vault stores every item in two runs; a seco
     assert.ok(results.some(hit => hit.source.includes(source)), `${query} finds a ${source} item`);
   }
   const text = await runInline(dir, ['search', 'Given1', '--vault', home, '--passphrase-stdin'], { stdin: PASSPHRASE });
-  assert.match(text.stdout, /^\d{4}-\d\d-\d\dT[^ ]+ {2}\S+ {2}.*Given1/mu);
+  assert.match(text.stdout, /^(?:imported )?\d{4}-\d\d-\d\dT[^ ]+ {2}\S+ {2}.*Given1/mu);
 
   // The same search after an index rebuild returns the same results.
   const before = await runInline(dir, ['search', 'Subject', '--vault', home, '--passphrase-stdin', '--json'], { stdin: PASSPHRASE });

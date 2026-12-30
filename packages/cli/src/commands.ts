@@ -14,19 +14,20 @@ import { join, resolve as resolvePath } from 'node:path';
 import process from 'node:process';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
-import type { IndexStoreOptions, TombstoneSet } from 'foundry-index';
+import type { IndexedItem, IndexStoreOptions, TimelineCursor, TombstoneSet } from 'foundry-index';
 import type { ConsentRecord, ErasureIndex, ProfileId, UserSensitivityRule } from 'foundry-profiles';
 import type { ImportResult } from 'importers';
 import type { ErasedTargets, KeyringComparison, UnlockSession, UnlockedKeyring, VaultAppend, VaultCredential, VaultRecordLocation } from 'vault';
 // Types only (erased): the P-3 modules themselves load through `await import('vault/second-copy')` in their handlers.
 import type { CommandRunner, CopyCheckpoint, FileSystemProbe } from 'vault/second-copy';
-import { checkPathOperands, RESTORE_EMPTY, SECOND_COPY_COMMANDS } from './args.ts';
+import { checkPathOperands, formatCursor, RESTORE_EMPTY, SECOND_COPY_COMMANDS } from './args.ts';
 import type { CommandName, SearchFilters } from './args.ts';
 import {
   CliError, debugText, ERASE_CONSENT_NOTE, ERASE_LIMITS, errorLine, IMPORT_REFUSED_REDACTED_TEXT, isRecoveryFormatError,
   mapError, redactLimitsFor, usage,
 } from './errors.ts';
 import { errnoCode, fixedFileError, homeSystemError, isSystemError, readSmallRegularFile, withFixedFileErrors, withHomeSystemErrors } from './files.ts';
+import { oneLine, printable, withoutHtml } from './html.ts';
 import { LOCK_NAME as RESTORE_LOCK_NAME } from './lock.ts';
 
 export const PROFILE: ProfileId = 'me';
@@ -46,6 +47,10 @@ export interface CommandRequest {
   json: boolean;
   path?: string;
   query?: string;
+  /** A-70 `show`: the item id. `timeline`: the page position, and whether to list items without a date. */
+  itemId?: string;
+  before?: TimelineCursor;
+  undated?: boolean;
   targetProfile?: string;
   targetCollection?: string;
   importProfile?: string;
@@ -785,31 +790,87 @@ async function rebuild(ctx: Context): Promise<void> {
   });
 }
 
-async function search(ctx: Context): Promise<void> {
-  const query = ctx.request.query ?? '';
-  await keyed(ctx, async session => {
+/**
+ * Run one read of the index in one session (search, timeline, show). A stale index is a PROJECTION error: bring it up
+ * to date in the same session, then read once more.
+ */
+async function readIndex<T>(
+  ctx: Context, read: (index: typeof import('foundry-index'), options: IndexStoreOptions) => T,
+): Promise<T> {
+  return keyed(ctx, async session => {
     await refuseOlderKeyring(ctx, session);
     const options = await indexOptions(ctx, session);
-    const { searchIndex, updateIndex } = await import('foundry-index');
+    const index = await import('foundry-index');
     stall(ctx.hooks);
-    let hits;
     try {
-      hits = searchIndex(options, query, ctx.request.filters);
+      return read(index, options);
     } catch (error) {
-      // A stale index is a PROJECTION error: bring it up to date in the same session, then search once more.
       if (!(error instanceof Error && (error as { code?: string }).code === 'PROJECTION')) throw error;
-      updateIndex(options);
-      hits = searchIndex(options, query, ctx.request.filters);
+      index.updateIndex(options);
+      return read(index, options);
     }
-    const results = hits.map(hit => ({
-      date: hit.imported_at, source: hit.source, snippet: hit.snippet.replace(/\s+/gu, ' ').trim(),
-      itemId: hit.item_id, eventSeq: hit.event_seq, score: hit.score,
-    }));
-    if (ctx.request.json) ctx.out({ results });
-    else if (results.length === 0) ctx.out('No results.\n');
-    // A-49: each line names its event sequence number, so a redaction target can be picked without --json.
-    else ctx.out(results.map(r => `${r.date}  ${r.source}  event ${r.eventSeq}  ${r.snippet}\n`).join(''));
   });
+}
+
+/** What search and timeline results share. `date` (the v0.1 field) is the item date since A-70. */
+async function listed(item: IndexedItem) {
+  const { itemTitle } = await import('./derive.ts');
+  return {
+    date: item.source_at, itemDate: item.source_at, importedAt: item.imported_at, source: item.source,
+    title: itemTitle(item.title, item.mime, item.head), itemId: item.item_id, eventSeq: item.event_seq,
+  };
+}
+
+/** A-49: each line names its event sequence number, so a redaction target can be picked without --json. */
+function resultLine(r: Awaited<ReturnType<typeof listed>> & { snippet: string }): string {
+  const id = r.itemId === String(r.eventSeq) ? '' : `  item ${r.itemId}`;
+  const text = r.title === null || r.snippet.includes(r.title) ? r.snippet : `${r.title} | ${r.snippet}`;
+  const date = r.itemDate ?? `imported ${r.importedAt}`;
+  return printable(`${date}  ${r.source}  event ${r.eventSeq}${id}  ${text}`).replace(/[\n\t]/gu, ' ') + '\n';
+}
+
+async function search(ctx: Context): Promise<void> {
+  const query = ctx.request.query ?? '';
+  const hits = await readIndex(ctx, (index, options) => index.searchIndex(options, query, ctx.request.filters));
+  const results = [];
+  for (const hit of hits) results.push({ ...await listed(hit), snippet: oneLine(withoutHtml(hit.snippet)), score: hit.score });
+  if (ctx.request.json) ctx.out({ results });
+  else ctx.out(results.map(resultLine).join('') || 'No results.\n');
+}
+
+const TIMELINE_SNIPPET_CHARS = 200;
+
+async function timeline(ctx: Context): Promise<void> {
+  const { before, undated, filters } = ctx.request;
+  const page = await readIndex(ctx, (index, options) => index.timelineIndex(options, { ...filters, before, undated }));
+  const items = [];
+  for (const item of page.items) {
+    items.push({ ...await listed(item), snippet: oneLine(withoutHtml(item.head ?? ''), TIMELINE_SNIPPET_CHARS) });
+  }
+  const next = page.next === null ? null : formatCursor(page.next);
+  if (ctx.request.json) ctx.out({ items, next });
+  else ctx.out((items.map(resultLine).join('') || 'No items.\n') + (next === null ? '' : `More items: add --before ${next}\n`));
+}
+
+async function show(ctx: Context): Promise<void> {
+  const { displayText, itemTitle, loadParsers } = await import('./derive.ts');
+  const parsers = await loadParsers();
+  const item = await readIndex(ctx, (index, options) => index.readIndexItem(options, ctx.request.itemId ?? '',
+    (record, frames) => ({ ...record, ...displayText(parsers, record.mime, frames) })));
+  // One answer for an unknown, hidden, erased or redacted item: it never says that something was there.
+  if (item === undefined) throw new CliError('NOT_FOUND', 'the vault holds no item with this id');
+  const shown = {
+    itemId: item.itemId, eventSeq: item.eventSeq, title: itemTitle(item.title, item.mime, item.text),
+    itemDate: item.sourceAt, importedAt: item.importedAt, source: item.source, profile: item.profile,
+    text: item.text, truncated: item.truncated,
+  };
+  if (ctx.request.json) {
+    ctx.out(shown);
+    return;
+  }
+  ctx.out(printable(`Title: ${shown.title ?? '(none)'}\nDate: ${shown.itemDate ?? '(none)'}\nImported: ${shown.importedAt}\n`
+    + `Source: ${shown.source}\nProfile: ${shown.profile}\n\n${shown.text || '(no readable text)'}\n`
+    + (shown.truncated ? '\n(The text was cut: this item is too large to show in full.)\n' : '')));
 }
 
 async function resetPassphraseCommand(ctx: Context): Promise<void> {
@@ -3737,6 +3798,8 @@ const BODIES: Readonly<Record<CommandName, (ctx: Context) => Promise<void>>> = {
   'init': init,
   'import': importCommand,
   'search': search,
+  'timeline': timeline,
+  'show': show,
   'vault verify': verify,
   'vault verify-recovery': verifyRecovery,
   'index rebuild': rebuild,

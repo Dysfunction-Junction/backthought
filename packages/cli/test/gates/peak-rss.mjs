@@ -194,7 +194,8 @@ export function measureProgramPeakRss(program, args, {
     timeoutMs,
   });
   const wrapperEnv = { ...process.env, CLI_RSS_SPEC: spec };
-  const options = { encoding: 'utf8', input: stdin, timeout: timeoutMs + 30_000, windowsHide: true, env: wrapperEnv };
+  // `show` prints up to 1 MiB of text.
+  const options = { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', input: stdin, timeout: timeoutMs + 30_000, windowsHide: true, env: wrapperEnv };
   const started = Date.now();
   const measured = process.platform === 'win32'
     ? spawnSync(resolveBin('powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', windowsScript], options)
