@@ -1,0 +1,84 @@
+// D-28 part B: what the page may ask, how the CLI is called, and what the page gets back.
+import assert from 'node:assert/strict';
+import { it } from 'node:test';
+import { LOCKED, readAnswer, readArguments, readInput, readRequest } from '../dist/read-side.js';
+
+process.env.TZ = 'America/Chicago';
+const { eventTimes, eventTimesInPreview } = await import('../static/app-parts.js');
+
+const item = (fields = {}) => ({ itemId: 'gmail:1', source: 'google-takeout/mail', itemDate: '2026-12-08T21:05:00.000Z',
+  importedAt: '2026-12-30T10:00:00.000Z', title: 'Tiles', snippet: '', ...fields });
+const done = json => ({ code: 0, json });
+const search = { command: 'search', query: 'x' };
+const previewOf = (snippet, fields) => readAnswer(search, done({ results: [item({ snippet, ...fields })] })).body.items[0].snippet;
+
+it('search words, item ids and page positions go to stdin line 2, never to the arguments', () => {
+  const requests = [
+    readRequest('search', { query: 'secret\nwords "\u0000 -- --fts', source: 'mail', from: '2026-01-01T06:00:00.000Z' }),
+    readRequest('show', { itemId: 'gmail:secret' }),
+    readRequest('timeline', { before: '2026-12-08T21:05:00.000Z_12' }),
+  ];
+  for (const request of requests) {
+    assert.equal(typeof request, 'object');
+    assert.doesNotMatch(readArguments(request).join(' '), /secret|words|2026-12-08|_12/u);
+    assert.doesNotMatch(readInput(request), /[\r\n\u0000]/u, 'one line');
+  }
+  assert.equal(readInput(requests[1]), 'gmail:secret');
+});
+
+it('refuses a request that is not what the page can send, with a sentence', () => {
+  for (const [command, payload] of [
+    ['search', {}], ['search', { query: 'x'.repeat(1001) }], ['search', { query: 'x', source: 'google-takeout/mail' }],
+    ['search', { query: 'x', source: 'constructor' }], ['search', { query: 'x', from: '--fts' }], ['search', { query: 'x', until: '2026-13-01T00:00:00.000Z' }],
+    ['timeline', { before: 'x' }], ['timeline', { before: '2026-12-08T21:05:00.000Z_1\n' }],
+    ['show', {}], ['show', { itemId: 'two words' }], ['show', { itemId: 'line\nbreak' }],
+  ]) assert.match(String(readRequest(command, payload)), /^[A-Z][^[\]]+\.$/u, `${command} ${JSON.stringify(payload)}`);
+});
+
+it('gives the page only the known fields, without control characters or direction overrides', () => {
+  const trick = 'invoice\u202egpj.exe\u2066\u0007\u001b[31m';
+  const { body } = readAnswer({ command: 'show', itemId: 'x' }, done(item({ title: trick, text: `a\r\n${trick}`, extra: 'no', path: 'no' })));
+  assert.deepEqual(Object.keys(body.item).sort(), ['date', 'importedAt', 'itemId', 'source', 'text', 'title', 'truncated', 'wholeDay']);
+  assert.equal(body.item.title, 'invoicegpj.exe[31m');
+  assert.equal(body.item.text, 'a\ninvoicegpj.exe[31m');
+  assert.equal(readAnswer(search, done({ results: [item({ snippet: trick })] })).body.items[0].snippet, 'invoicegpj.exe[31m');
+});
+
+it('every failure is a sentence, and the error line of the command is never passed on', () => {
+  for (const code of ['NOT_FOUND', 'BUSY', 'TIMEOUT', 'USAGE', 'NO_VAULT', 'SOMETHING_NEW']) {
+    const { body } = readAnswer(search, { code: 2, json: null, errorLine: `backthought: C:\\private\\vault broke [${code}]` });
+    assert.equal(body.ok, false);
+    assert.match(body.error, /^[A-Z].+[.)]$/u);
+    assert.doesNotMatch(body.error, /private|backthought:/u);
+  }
+  assert.equal(readAnswer(search, { code: 2, json: null, errorLine: 'x [AUTH]' }), LOCKED);
+  assert.equal(readAnswer(search, done({ results: 'no' })).body.ok, false);
+  assert.equal(readAnswer({ command: 'show', itemId: 'x' }, done(item({ text: 1 }))).body.ok, false);
+});
+
+it('a search preview of a mail has the sender and the text: no addresses, no date and no Gmail "Labels" line', () => {
+  const header = 'Subject: Tiles From: "Nora Fieldling" <nora@example.invalid> To: "Robin Example" <robin@example.invalid> ';
+  assert.equal(previewOf(`${header}Date: 2026-12-08T21:05:00.000Z Sage green wins.`), 'From Nora Fieldling. Sage green wins.');
+  const labels = list => previewOf(`${header}Date: 2026-12-08T21:05:00.000Z Labels: ${list} Sage green wins, important news.`);
+  assert.equal(labels('category updates, important, inbox, opened'), 'From Nora Fieldling. Sage green wins, important news.');
+  assert.equal(labels('family, inbox, unread'), 'From Nora Fieldling. Sage green wins, important news.');
+  assert.equal(labels('inbox, kitchen'), 'From Nora Fieldling. Labels: kitchen Sage green wins, important news.', 'an own label can look like the text');
+  assert.equal(previewOf('... the third bracket stays ...'), '... the third bracket stays ...');
+});
+
+it('event times are the person\'s own date and time in words; an all-day event stays on its day', () => {
+  assert.equal(eventTimes('Event: Dentist\nStart: 2027-01-12T15:20:00.000Z\nEnd: 2027-01-12T16:00:00Z\nLocation: Start: 2027-01-12'),
+    'Event: Dentist\nStart: Tuesday, January 12, 2027, 9:20 AM\nEnd: Tuesday, January 12, 2027, 10:00 AM\nLocation: Start: 2027-01-12');
+  assert.equal(eventTimes('Start: 2026-12-24\nEnd: 2026-12-26'),
+    'Start: Thursday, December 24, 2026 (all day)\nEnd: Saturday, December 26, 2026 (all day)');
+  assert.equal(eventTimes('Start: 2026-99-99T00:00:00Z\nStart: soon'), 'Start: 2026-99-99T00:00:00Z\nStart: soon');
+
+  assert.equal(eventTimesInPreview('Dentist Start: 2027-01-12T15:20:00.000Z End: 2027-01-12T16:00:00.000Z Location: X'),
+    'Dentist Start: Tuesday, January 12, 2027, 9:20 AM End: Tuesday, January 12, 2027, 10:00 AM Location: X');
+  // In the index an all-day event is midnight UTC, and its end is the next day.
+  assert.equal(eventTimesInPreview('Trip Start: 2026-12-24T00:00:00.000Z End: 2026-12-25T00:00:00.000Z'), 'Trip Start: Thursday, December 24, 2026');
+  assert.equal(eventTimesInPreview('Trip Start: 2026-12-24T00:00:00.000Z End: 2026-12-27T00:00:00.000Z'),
+    'Trip Start: Thursday, December 24, 2026 End: Saturday, December 26, 2026');
+  assert.equal(eventTimesInPreview('Call Start: 2026-12-24T00:00:00.000Z End: 2026-12-24T01:00:00.000Z'),
+    'Call Start: Wednesday, December 23, 2026, 6:00 PM End: Wednesday, December 23, 2026, 7:00 PM');
+});

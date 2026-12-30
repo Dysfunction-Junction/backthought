@@ -42,6 +42,7 @@ const quote = name => `"${name}" <${syntheticEmail(name.toLowerCase().replaceAll
 const message = (id, date, from, subject, text, type = 'text/plain') => [
   `From ${id}@xxx Tue Apr 11 14:30:00 +0000 2023`, `Message-ID: <demo-${id}@local>`, `From: ${quote(from)}`, `To: ${quote('Robin Example')}`,
   `Date: ${new Date(date).toUTCString().replace('GMT', '+0000')}`, ...(subject ? [`Subject: ${subject}`] : []),
+  'X-Gmail-Labels: Inbox,Important,Opened,Category updates',
   'MIME-Version: 1.0', `Content-Type: ${type}; charset="utf-8"`, '', text, '',
 ].join('\r\n');
 

@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BackThought setup</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/base.css">
   <link rel="stylesheet" href="/wizard.css">
   <script src="/wizard.js" defer></script>
 </head>
 <body>
   <header>
-    <h1>BackThought setup</h1>
+    <h1 class="brand"><img src="/icon.svg" alt="" width="34" height="34">BackThought setup</h1>
     <p>This page runs only on this computer. Closing the last setup tab stops the setup; you can start again later with
       <code>backthought wizard</code>, and nothing you finished is lost.</p>
   </header>
@@ -29,7 +31,7 @@
       <h2>1. Check this computer</h2>
       <p>BackThought looks at the memory, processor, graphics, free disk space and disk health of this computer, and
         picks the hardware tier that fits. Nothing is changed.</p>
-      <button type="button" id="run-check">Check this computer</button>
+      <button class="primary" type="button" id="run-check">Check this computer</button>
       <p id="check-status" role="status"></p>
       <dl id="check-result" hidden></dl>
     </section>
@@ -50,12 +52,12 @@
         <div id="cloud-warning-box" class="callout warning-box" hidden>
           <p id="cloud-warning-text"></p>
           <div class="actions">
-            <button type="button" id="cloud-choose-another">Choose another</button>
-            <button type="button" id="cloud-continue-anyway">Continue anyway</button>
+            <button class="secondary" type="button" id="cloud-choose-another">Choose another</button>
+            <button class="secondary" type="button" id="cloud-continue-anyway">Continue anyway</button>
           </div>
         </div>
         <div class="actions">
-          <button type="submit" id="save-location">Save location</button>
+          <button class="primary" type="submit" id="save-location">Save location</button>
         </div>
       </form>
       <p id="location-status" role="status"></p>
@@ -73,7 +75,7 @@
           <label for="init-pass-confirm">Repeat passphrase</label>
           <input type="password" id="init-pass-confirm" autocomplete="new-password">
           <div class="actions">
-            <button type="submit" id="init-submit">Create vault</button>
+            <button class="primary" type="submit" id="init-submit">Create vault</button>
           </div>
         </form>
       </div>
@@ -84,7 +86,7 @@
         <p class="warning">Avoid printing unless you trust the printer: print queues and shared printers can keep copies.</p>
         <pre id="recovery-key-value"></pre>
         <div class="actions">
-          <button type="button" id="recovery-written-btn">I wrote it down — check four groups</button>
+          <button class="primary" type="button" id="recovery-written-btn">I wrote it down — check four groups</button>
         </div>
       </div>
 
@@ -94,7 +96,7 @@
         <form id="groups-form">
           <div id="groups-inputs"></div>
           <div class="actions">
-            <button type="submit" id="groups-submit">Confirm recovery key</button>
+            <button class="primary" type="submit" id="groups-submit">Confirm recovery key</button>
           </div>
         </form>
       </div>
@@ -106,7 +108,7 @@
           <label for="full-recovery-key">Full recovery key</label>
           <input type="text" id="full-recovery-key" autocomplete="off" spellcheck="false">
           <div class="actions">
-            <button type="submit" id="verify-recovery-submit">Verify recovery key</button>
+            <button class="primary" type="submit" id="verify-recovery-submit">Verify recovery key</button>
           </div>
         </form>
 
@@ -121,7 +123,7 @@
             <label for="rekey-new-confirm">Repeat new passphrase</label>
             <input type="password" id="rekey-new-confirm" autocomplete="new-password">
             <div class="actions">
-              <button type="submit" id="rekey-submit">Rotate keys and create new recovery key</button>
+              <button class="primary" type="submit" id="rekey-submit">Rotate keys and create new recovery key</button>
             </div>
           </form>
         </details>
@@ -141,7 +143,7 @@
         <label for="unlock-pass">Vault passphrase</label>
         <input type="password" id="unlock-pass" autocomplete="current-password">
         <div class="actions">
-          <button type="submit" id="unlock-submit">Unlock</button>
+          <button class="primary" type="submit" id="unlock-submit">Unlock</button>
         </div>
       </form>
       <p id="unlock-status" role="status"></p>
@@ -193,14 +195,14 @@
         </div>
 
         <div class="actions">
-          <button type="submit" id="copy-submit">Set up second copy</button>
-          <button type="button" id="copy-skip">Skip for now</button>
+          <button class="primary" type="submit" id="copy-submit">Set up second copy</button>
+          <button class="secondary" type="button" id="copy-skip">Skip for now</button>
         </div>
       </form>
 
       <div id="schedule-retry-box" class="callout warning-box" hidden>
         <p id="schedule-retry-text"></p>
-        <button type="button" id="schedule-retry-btn">Retry reminder schedule only</button>
+        <button class="secondary" type="button" id="schedule-retry-btn">Retry reminder schedule only</button>
       </div>
 
       <div id="step4-skip-box" class="callout warning-box" hidden>
@@ -226,7 +228,7 @@
       </div>
 
       <div class="actions">
-        <button type="button" id="step5-continue">Continue to Step 6 (Just me / done adding people)</button>
+        <button class="primary" type="button" id="step5-continue">Continue to Step 6 (Just me / done adding people)</button>
       </div>
 
       <details id="add-person-details">
@@ -256,14 +258,14 @@
           <input type="text" id="consent-note" autocomplete="off">
 
           <div class="actions">
-            <button type="submit" id="person-submit">Save profile and record consent</button>
+            <button class="primary" type="submit" id="person-submit">Save profile and record consent</button>
           </div>
         </form>
       </details>
 
       <div id="consent-retry-box" class="callout warning-box" hidden>
         <p id="consent-retry-text"></p>
-        <button type="button" id="consent-retry-btn">Retry recording consent</button>
+        <button class="secondary" type="button" id="consent-retry-btn">Retry recording consent</button>
       </div>
 
       <p id="step5-status" role="status"></p>
@@ -301,9 +303,9 @@
         <div id="import-path-warnings" class="callout warning-box" hidden></div>
 
         <div class="actions">
-          <button type="submit" id="import-start">Start import</button>
-          <button type="button" id="import-cancel" hidden>Cancel import</button>
-          <button type="button" id="import-later">I'll do this later</button>
+          <button class="primary" type="submit" id="import-start">Start import</button>
+          <button class="secondary" type="button" id="import-cancel" hidden>Cancel import</button>
+          <button class="secondary" type="button" id="import-later">I'll do this later</button>
         </div>
       </form>
 
@@ -319,7 +321,7 @@
   </main>
   <footer>
     <p id="open-app" hidden><a href="/app">Open BackThought</a> to search and read what you imported.</p>
-    <button type="button" id="finish">Finish in this tab</button>
+    <button class="secondary" type="button" id="finish">Finish in this tab</button>
     <p id="closed-note" role="status" hidden>You're done in this tab. You can close it now.</p>
   </footer>
 </body>

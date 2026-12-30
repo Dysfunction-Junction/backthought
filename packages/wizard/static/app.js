@@ -21,6 +21,8 @@ let openRun = 0;
 let listScroll = 0;
 let importJob = null;
 let importTimer;
+/** Views whose list a new search or filter changed: the open item closes if the list does not hold it. */
+const changed = new Set();
 
 const session = createSession({ onLock: showGate, onStop: showStopped, onStatus: showStatus });
 const reader = createReader($('reader'), { onBack: leaveReader });
@@ -29,12 +31,13 @@ const dates = createDateRange({ onChange: searchAgain });
 const order = createOrder(renderResults);
 const sources = createSourceFilter(() => {
   timeline = newTimeline();
+  changed.add('timeline');
   if (view === 'timeline') void loadTimeline();
   searchAgain();
 });
 
 function newTimeline() {
-  return { items: [], next: null, loaded: false, undated: [], undatedNext: null, undatedLoaded: false };
+  return { items: [], next: null, loaded: false, ready: false, undated: [], undatedNext: null, undatedLoaded: false };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -60,11 +63,14 @@ function clearContent() {
   order.set('match');
   clearInterval(importTimer);
   importTimer = undefined;
+  importJob = null;
+  changed.clear();
 }
 
 const GATE_TEXT = {
   now: 'Enter your passphrase to open it again.',
   idle: 'It locked itself because it was not used for a while. Enter your passphrase to go on.',
+  tab: 'It was locked, or closed, in another tab. Enter your passphrase to go on.',
 };
 
 function showGate(reason) {
@@ -73,10 +79,12 @@ function showGate(reason) {
   $('gate').hidden = false;
   $('gate-error').textContent = '';
   $('gate-text').textContent = GATE_TEXT[reason] ?? 'Enter your passphrase to open it.';
+  $('gate-import').hidden = true;
   $('passphrase').value = '';
   $('unlock').disabled = false;
   $('unlock').textContent = 'Unlock';
   $('passphrase').focus();
+  if (reason !== 'stopped' && reason !== 'closed') void session.status();
 }
 
 function showStopped() {
@@ -86,8 +94,16 @@ function showStopped() {
   $('gate-import').hidden = true;
 }
 
+/** The lock screen says that an import goes on after the lock (D-29), and nothing about what it imports. */
 function showStatus(status) {
-  $('gate-import').hidden = !status.importing;
+  const box = $('gate-import');
+  if (!status.importing && box.hidden) return;
+  box.hidden = false;
+  importJob = status.importJob;
+  $('gate-import-stop').hidden = !importJob;
+  const text = !status.importing ? 'The import has ended. You can unlock now.'
+    : importJob ? 'An import is still running. It stops by itself when it is done, and you can unlock then.' : 'The import is ending. You can unlock in a moment.';
+  if ($('gate-import-text').textContent !== text) $('gate-import-text').textContent = text;
 }
 
 async function unlock(event) {
@@ -139,6 +155,17 @@ function show(next) {
   $('shell').classList.remove('reading');
   if (next === 'timeline' && !timeline.loaded) void loadTimeline();
   if (next === 'import') void pollImport();
+  closeReaderIfGone();
+}
+
+/** After a new search or filter: an item that the list does not hold any more must not stay open beside it. */
+function closeReaderIfGone() {
+  const items = view === 'search' ? found?.items ?? (found ? null : []) : view === 'timeline' && timeline.ready ? timeline.items : null;
+  if (items === null || !changed.delete(view)) return;
+  if (openId === null || items.some(item => item.itemId === openId)) return;
+  openRun++;
+  openId = null;
+  reader.empty();
 }
 
 const openEntry = () => [...document.querySelectorAll('.list:not([hidden]) .entry')].find(entry => entry.dataset.item === openId);
@@ -202,9 +229,11 @@ function searchAgain() {
 
 async function search(query = box.words()) {
   const run = ++searchRun;
+  changed.add('search');
   if (!query) {
     found = null;
     renderResults();
+    closeReaderIfGone();
     return;
   }
   const { first, last } = dates.value();
@@ -224,6 +253,7 @@ async function search(query = box.words()) {
   }
   found = { query, items: result.items, more: result.more };
   renderResults();
+  closeReaderIfGone();
 }
 
 const entryOptions = extra => ({ onOpen: item => { void openItem(item); }, ...extra });
@@ -294,8 +324,10 @@ async function loadTimeline(undated = false) {
   } else {
     state.next = result.next;
     state.items.push(...result.items);
+    state.ready = true;
   }
   renderTimeline();
+  closeReaderIfGone();
   // The pressed button moved down or went away: go on at the first new item.
   if (!first) [...document.querySelectorAll('#timeline-view .entry')].find(entry => entry.dataset.item === result.items[0]?.itemId)?.focus();
 }
@@ -403,6 +435,7 @@ $('sources').append(...sources.buttons);
 
 $('unlock-form').addEventListener('submit', event => { void unlock(event); });
 $('lock').addEventListener('click', () => session.lock());
+$('gate-import-stop').addEventListener('click', () => { void session.stopImport(importJob); });
 for (const button of document.querySelectorAll('[data-go]')) button.addEventListener('click', () => show(button.dataset.go));
 $('timeline-more').addEventListener('click', () => { void loadTimeline(); });
 $('undated-more').addEventListener('click', () => { void loadTimeline(true); });

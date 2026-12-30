@@ -46,7 +46,38 @@ export function dayText(day, options = { weekday: 'long', year: 'numeric', month
   return new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, { ...options, timeZone: 'UTC' });
 }
 const shortDay = day => dayText(day, { year: 'numeric', month: 'short', day: 'numeric' });
-const timeText = item => new Date(item.date).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const timeText = item => timeOf(new Date(item.date));
+
+const timeOf = date => date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const STAMP = '(\\d{4}-\\d\\d-\\d\\d)(T\\d\\d:\\d\\d(?::\\d\\d(?:\\.\\d+)?)?Z)?(?![\\w:.-])';
+const EVENT_LINE = new RegExp(`^(Start|End): ${STAMP}$`, 'gmu');
+const EVENT_START = new RegExp(`\\bStart: ${STAMP}(?: End: ${STAMP})?`, 'gu');
+const EVENT_END = new RegExp(`\\bEnd: ${STAMP}`, 'gu');
+/** A stored instant as the person's own date and time in words; without a time it is a day. */
+function eventTime(day, time) {
+  const date = new Date(`${day}${time ?? 'T00:00:00Z'}`);
+  if (Number.isNaN(date.getTime())) return `${day}${time ?? ''}`;
+  return time ? `${dayText(localDay(date))}, ${timeOf(date)}` : dayText(day);
+}
+/** The text of a calendar item with its event times in words. The command writes an all-day date as a bare date. */
+export function eventTimes(text) {
+  return text.replace(EVENT_LINE, (_line, label, day, time) => `${label}: ${eventTime(day, time)}${time ? '' : ' (all day)'}`);
+}
+/**
+ * The same for a one-line preview. Its text comes from the search index, where an all-day event is stored as midnight
+ * UTC and its end as the day after it. So a midnight start is a day, unless the end has another time.
+ */
+export function eventTimesInPreview(text) {
+  const midnight = time => time === undefined || /^T00:00(?::00(?:\.0+)?)?Z$/u.test(time);
+  return text.replace(EVENT_START, (_all, day, time, endDay, endTime) => {
+    const days = midnight(time) && midnight(endTime);
+    const start = `Start: ${eventTime(day, days ? undefined : time)}`;
+    if (endDay === undefined) return start;
+    if (!days) return `${start} End: ${eventTime(endDay, endTime)}`;
+    const last = endTime ? new Date(Date.parse(`${endDay}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10) : endDay;
+    return last > day ? `${start} End: ${eventTime(last)}` : start;
+  }).replace(EVENT_END, (_all, day, time) => `End: ${eventTime(day, time)}`);
+}
 
 /** `[day, items]` for each day, newest day first. A calendar that starts with an all-day event can arrive between the items of another day. */
 export function groupByDay(items) {
@@ -89,7 +120,7 @@ export function createEntry(item, { onOpen, query, when }) {
     el('span', { class: 'entry-date', id: `${id}d`, text: date })),
   el('span', { class: 'entry-text' },
     el('span', { class: `source ${item.source}`, id: `${id}s`, text: kindOf(item) }), ' ',
-    el('bdi', { id: `${id}x` }, ...marked(item.snippet, query)))));
+    el('bdi', { id: `${id}x` }, ...marked(calendar ? eventTimesInPreview(item.snippet) : item.snippet, query)))));
 }
 
 export function createDay(day, items, options) {
@@ -187,7 +218,7 @@ export function createReader(host, { onBack }) {
         heading,
         item.importedAt ? el('p', { class: 'hint', text: `Imported ${shortDay(localDay(new Date(item.importedAt)))}` }) : undefined,
         item.truncated ? el('p', { class: 'cut', text: 'This item is very long. Only the first part is shown here. Your vault holds all of it.' }) : undefined,
-        el('div', { class: 'reader-text', dir: 'auto', text: item.text || 'This item has no text to show.' }),
+        el('div', { class: 'reader-text', dir: 'auto', text: (item.source === 'calendar' ? eventTimes(item.text) : item.text) || 'This item has no text to show.' }),
         item.truncated ? el('p', { class: 'cut', text: 'The text was cut here because this item is very long.' }) : undefined));
       return heading;
     },

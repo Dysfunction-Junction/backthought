@@ -151,22 +151,48 @@ function preview(item: NonNullable<ReturnType<typeof listed>>, text: string): st
   const cut = text.startsWith('... ');
   let rest = cut ? text.slice(4) : text;
   const first = `${TITLE_LABELS[item.source]}: ${item.title}`;
-  if (item.title && rest.startsWith(first)) rest = rest.slice(first.length).trim();
-  else if (item.source !== 'mail') return text;
-  if (item.source !== 'mail') return rest;
+  if (item.source === 'calendar') {
+    // A cut can leave a piece of a date at either end; the page can only put a whole one in words.
+    rest = rest.replace(/^[\dT:.-]*\dZ (?=\S)/u, '').replace(/ ?\b(?:Start|End):(?: [\dT:.-]*)? \.\.\.$/u,
+      end => (/\d{4}-\d\d-\d\d \.\.\.$/u.test(end) ? end : ' ...'));
+  }
+  const titled = item.title !== '' && rest.startsWith(first);
+  if (titled) rest = rest.slice(first.length).trim();
+  if (item.source === 'mail') return mailPreview(item, rest, first, cut);
+  return cut && !titled ? `... ${rest}` : rest;
+}
+
+const GMAIL_LABEL = '(?:inbox|sent|opened|unread|important|starred|archived|drafts?|spam|trash|chats?|category [a-z]+)';
+const LABELS = new RegExp(`^Labels: (?:[^,]{1,80}, )*?${GMAIL_LABEL}(?: |$)`, 'u');
+const FIRST_LABELS = new RegExp(`^Labels: (?:${GMAIL_LABEL}, )+`, 'u');
+
+/**
+ * Without the "Labels:" line of a Gmail export. In one line of text nothing marks the end of the list, but it is sorted,
+ * and Gmail's own labels are known. A last label that the person made stays, because it could be the first words.
+ */
+function withoutLabels(text: string): string {
+  const list = LABELS.exec(text)?.[0];
+  const names = list?.slice('Labels: '.length).trimEnd().split(', ');
+  if (names?.every((name, i) => i === 0 || names[i - 1]! < name)) return text.slice(list!.length);
+  return text.replace(FIRST_LABELS, 'Labels: ');
+}
+
+/** `rest`: a mail preview without its title. */
+function mailPreview(item: NonNullable<ReturnType<typeof listed>>, preview: string, first: string, cut: boolean): string {
+  let rest = preview;
   // The words before "From:" are the end of the subject, or this is not the header.
   const from = /^(.*?) ?\bFrom: "?([^<>"]+?)"? <[^<>]*(?:>|$)/u.exec(rest);
   const sender = from !== null && (from[1] === '' || first.endsWith(from[1]!)) ? `From ${from[2]}.` : '';
   if (sender) rest = rest.slice(from![0].length).trim();
   // Everything up to the header's own date is header; without it the preview ends inside the header.
   const stamp = item.date === null ? null : /(?:^|.*? )(\d{4}-\d\d-\d\dT[\d:.]+Z)(?: |$)/u.exec(rest);
-  if (stamp !== null && Date.parse(stamp[1]!) === Date.parse(item.date!)) rest = rest.slice(stamp[0].length);
+  if (stamp !== null && Date.parse(stamp[1]!) === Date.parse(item.date!)) rest = withoutLabels(rest.slice(stamp[0].length));
   else if (sender) rest = '';
-  else if (cut) return text;
+  else if (cut) return `... ${rest}`;
   return `${sender} ${rest}`.trim();
 }
 
-function listedAll(values: unknown) {
+function listedAll(command: ReadCommand, values: unknown) {
   if (!Array.isArray(values)) return undefined;
   const items = [];
   for (const value of values) {
@@ -174,7 +200,7 @@ function listedAll(values: unknown) {
     if (item === undefined) return undefined;
     let snippet = clean((value as Record<string, unknown>).snippet).replace(/\s+/gu, ' ').trim();
     // The timeline cuts at 200 characters, often inside a word.
-    if ([...snippet].length >= TIMELINE_SNIPPET_CHARS - 1) snippet = snippet.replace(/ \S*$/u, ' ...');
+    if (command === 'timeline' && [...snippet].length >= TIMELINE_SNIPPET_CHARS - 1) snippet = snippet.replace(/ \S*$/u, ' ...');
     items.push({ ...item, snippet: preview(item, snippet) });
   }
   return items;
@@ -208,7 +234,7 @@ export function readAnswer(request: ReadRequest, result: ChildResult): ReadAnswe
       return { status: 200, body: { ok: true, item: { ...item, text: readerText(item, json.text), truncated: json.truncated === true } } };
     }
   } else if (code === undefined) {
-    const items = listedAll(request.command === 'search' ? json.results : json.items);
+    const items = listedAll(request.command, request.command === 'search' ? json.results : json.items);
     if (items !== undefined) {
       return { status: 200, body: { ok: true, items, ...(request.command === 'search'
         ? { more: items.length >= SEARCH_LIMIT }

@@ -112,6 +112,7 @@ const COPY_LABEL_RE = /^[A-Za-z0-9._-]{1,32}$/u;
 const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
   '/setup': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/base.css': { file: 'base.css', type: 'text/css; charset=utf-8' },
   '/app': { file: 'app.html', type: 'text/html; charset=utf-8' },
   '/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
   '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
@@ -149,6 +150,7 @@ const JSON_POST_PATHS = new Set([
   '/api/timeline',
   '/api/show',
   '/api/lock',
+  '/api/active',
   '/api/status',
 ]);
 
@@ -1748,7 +1750,14 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         return;
       case '/api/status':
         // The app page's heartbeat: it learns here that the idle limit or another tab locked the vault.
-        sendJson(response, 200, { ok: true, unlocked: passphrase.has(), importing: isImportActive(), idleMs: idleWipeMs });
+        // The lock screen can stop an import (D-29) with `importJob`, so it needs no passphrase and gets no import detail.
+        sendJson(response, 200, { ok: true, unlocked: passphrase.has(), importing: isImportActive(), idleMs: idleWipeMs,
+          importJob: activeImport?.state === 'running' ? activeImport.jobId : null });
+        return;
+      case '/api/active':
+        // The person scrolled, typed or clicked in the app page (at most once a minute): restart the idle limit.
+        passphrase.touch();
+        sendJson(response, 200, { ok: true, unlocked: passphrase.has() });
         return;
       case '/api/lock':
         passphrase.wipe();

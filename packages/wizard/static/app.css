@@ -1,73 +1,9 @@
 /*
- * The app page (D-28 part B). Colors, cards, badges and controls follow an earlier app of the same owner.
- * Changed from there, for contrast of at least 4.5:1: the dim text is lighter, and accents under white text are darker.
- * Part 1: colors and parts. Part 2: the arrangement (three columns; one column up to 820px).
+ * The app page (D-28 part B); `base.css` has the colors, type, buttons and fields.
+ * Part 1: its parts. Part 2: the arrangement (three columns; one column up to 820px).
  */
-:root {
-  --bg: #090a11;
-  --bg-gradient: radial-gradient(circle at 50% 0%, #15192e 0%, #090a11 65%);
-  --surface: rgba(18, 22, 38, 0.72);
-  --field: #0e121e;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-field: rgba(255, 255, 255, 0.16);
-  --text: #f8fafc;
-  --text-body: #dbe4f0;
-  --text-muted: #a3b1c6;
-  --text-dim: #8b9ab0;
-  --accent: #4f46e5;
-  --accent-line: #6366f1;
-  --accent-soft: rgba(99, 102, 241, 0.18);
-  --accent-gradient: linear-gradient(135deg, #5b54ea 0%, #4f46e5 50%, #2563eb 100%);
-  --error: #fb7185;
-  --mail: #a5b4fc;
-  --calendar: #34d399;
-  --contacts: #fbbf24;
-  --radius-sm: 12px;
-  --radius-md: 18px;
-  --radius-full: 9999px;
-  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.1);
-  color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
-}
 
 /* ---------- 1. Parts ---------- */
-
-* { box-sizing: border-box; margin: 0; padding: 0; scrollbar-width: thin; scrollbar-color: #3b4258 transparent; }
-[hidden] { display: none !important; }
-html { background: var(--bg); color: var(--text); line-height: 1.5; }
-body { min-height: 100vh; background: var(--bg-gradient) fixed; }
-button, input, select { font: inherit; color: inherit; }
-button { cursor: pointer; }
-button:disabled { opacity: 0.6; cursor: default; }
-a { color: var(--mail); }
-ul, ol { list-style: none; }
-:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
-::placeholder { color: var(--text-dim); opacity: 1; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.icon { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-
-h1 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.25; }
-h2 { font-size: 16px; font-weight: 700; }
-label { display: block; font-size: 13px; font-weight: 600; color: var(--text-muted); }
-.hint { color: var(--text-muted); font-size: 14px; }
-.help { color: var(--text-muted); font-size: 13px; }
-.error { color: var(--error); font-size: 14px; font-weight: 600; }
-
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 20px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), var(--specular); }
-
-.primary, .secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: var(--radius-sm);
-  padding: 10px 18px; font-size: 14px; font-weight: 700; border: 1px solid transparent; transition: filter 140ms, background-color 140ms; }
-.primary { background: var(--accent-gradient); background-origin: border-box; color: #fff; box-shadow: 0 4px 20px rgba(99, 102, 241, 0.35), var(--specular); }
-.primary:hover:enabled { filter: brightness(0.92); }
-.secondary { background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.12); font-weight: 600; }
-.secondary:hover:enabled { background: rgba(255, 255, 255, 0.11); }
-.wide { width: 100%; }
-
-input, select { width: 100%; background: var(--field); border: 1px solid var(--border-field); border-radius: var(--radius-sm);
-  padding: 10px 12px; font-size: 14px; }
-select { cursor: pointer; }
-input:focus-visible, select:focus-visible { outline-offset: 0; border-color: var(--accent-line); }
 
 .box { display: flex; align-items: center; gap: 10px; background: var(--field); border: 1px solid var(--border-field); border-radius: 14px;
   padding: 6px 6px 6px 14px; color: var(--text-muted); }
@@ -99,12 +35,6 @@ input:focus-visible, select:focus-visible { outline-offset: 0; border-color: var
 .source.mail { color: var(--mail); }
 .source.calendar { color: var(--calendar); }
 .source.contacts { color: var(--contacts); }
-.badge { border: 1px solid var(--border-field); border-radius: var(--radius-full); background: rgba(255, 255, 255, 0.05); padding: 3px 10px;
-  font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text); }
-.badge.mail { background: rgba(99, 102, 241, 0.16); border-color: rgba(99, 102, 241, 0.4); color: var(--mail); }
-.badge.calendar { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.4); color: var(--calendar); }
-.badge.contacts { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); color: var(--contacts); }
-
 .day { font-size: 13px; color: #c7d2fe; padding: 14px 12px 6px; }
 .entry { display: block; width: 100%; background: none; border: 1px solid transparent; border-bottom-color: rgba(255, 255, 255, 0.06);
   border-radius: var(--radius-sm); padding: 11px 12px; text-align: left; }
@@ -150,16 +80,14 @@ mark { background: rgba(99, 102, 241, 0.42); color: #fff; border-radius: 4px; pa
 .gate form { display: grid; gap: 8px; margin: 20px 0 4px; text-align: left; }
 .gate form .primary { margin-top: 8px; padding: 12px; }
 .gate .error:not(:empty) { margin-top: 10px; }
-
-.brand { display: flex; align-items: center; gap: 11px; font-weight: 700; font-size: 15px; }
-.brand img { border-radius: 9px; box-shadow: 0 0 20px rgba(99, 102, 241, 0.4); }
+.gate-import { display: grid; justify-items: center; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 
 /* ---------- 2. The arrangement ---------- */
 
 .shell { display: grid; grid-template-columns: 210px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100vh; }
 .side { display: flex; flex-direction: column; gap: 3px; min-height: 0; overflow-y: auto; padding: 18px 12px; border-right: 1px solid var(--border);
   background: rgba(9, 13, 22, 0.6); }
-.side .brand { padding: 0 8px 16px; }
+.side .brand { padding: 0 8px 16px; font-weight: 700; font-size: 15px; }
 .menu, .sources { display: flex; flex-direction: column; gap: 3px; }
 .sources { margin-top: 18px; }
 .sources h2 { font-size: 12px; color: var(--text-muted); padding: 0 12px 4px; }
@@ -218,8 +146,4 @@ mark { background: rgba(99, 102, 241, 0.42); color: #fff; border-radius: 4px; pa
   .import-grid { grid-template-columns: minmax(0, 1fr); }
   .reading .list, .reading .sources { display: none; }
   .reading .pane { display: block; overflow: visible; padding: 16px 16px 48px; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation: none !important; transition: none !important; }
 }

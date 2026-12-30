@@ -1,6 +1,8 @@
 // The app page's connection to BackThought (D-28 part B): requests, unlock, lock and the idle limit. No screen code.
 // Whenever the vault locks, `generation` grows, and every answer that belongs to an earlier generation is dropped.
 
+const ACTIVE_MS = 60000; // at most one sign of use per minute (D-29)
+const IMPORT_STATUS_MS = 3000; // while the lock screen shows a running import
 const STATUS_MS = 30000; // = DEFAULT_HEARTBEAT_INTERVAL_MS in server.ts (a page is live for twice this)
 
 /** The answer that a caller must ignore: the vault was locked, or a newer request took its place. */
@@ -16,7 +18,7 @@ export function plainError(text, fallback) {
 }
 
 /**
- * `onLock(reason)`: 'now' (the person locked it), 'idle' (the idle limit or another tab) or 'closed'.
+ * `onLock(reason)`: 'now' (the person locked it here), 'idle' (the idle limit), 'tab' (another tab) or 'closed'.
  * `onStop()`: BackThought does not answer any more. `onStatus(status)`: each status answer.
  */
 export function createSession({ onLock, onStop, onStatus }) {
@@ -26,6 +28,11 @@ export function createSession({ onLock, onStop, onStatus }) {
   let stopped = false;
   let idleMs = 0;
   let idleTimer;
+  let lastActive = -Infinity;
+  let importTimer;
+  // Tells the other tabs of this BackThought at once that the vault is locked. It carries no data.
+  const tabs = new BroadcastChannel('backthought');
+  tabs.addEventListener('message', event => { if (event.data === 'locked' && unlocked) locked('tab'); });
 
   const post = (path, payload) => fetch(path, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
@@ -71,14 +78,28 @@ export function createSession({ onLock, onStop, onStatus }) {
     idleMs = result.idleMs;
     if (unlocked && !result.unlocked) locked('idle');
     onStatus(result);
+    clearTimeout(importTimer);
+    if (!unlocked && result.importing) importTimer = setTimeout(() => { void status(); }, IMPORT_STATUS_MS);
   }
 
   /** A step of the person: the server restarts its idle limit, so look again when that limit ends. */
   function call(path, payload) {
-    clearTimeout(idleTimer);
-    if (idleMs > 0) idleTimer = setTimeout(() => { void status(); }, idleMs + 500);
+    watchIdle();
     return answer(post(path, payload));
   }
+
+  function watchIdle() {
+    clearTimeout(idleTimer);
+    if (idleMs > 0) idleTimer = setTimeout(() => { void status(); }, idleMs + 500);
+  }
+
+  /** Reading a long item is use too. Only the person's own input counts, never a timer or a script. */
+  function active(event) {
+    if (!unlocked || !event.isTrusted || performance.now() - lastActive < ACTIVE_MS) return;
+    lastActive = performance.now();
+    void call('/api/active');
+  }
+  for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) window.addEventListener(type, active, { passive: true, capture: true });
 
   async function unlock(passphrase) {
     const result = await call('/api/unlock', { passphrase });
@@ -88,6 +109,7 @@ export function createSession({ onLock, onStop, onStatus }) {
 
   function lock() {
     locked('now');
+    tabs.postMessage('locked');
     post('/api/lock').then(response => { if (!response.ok) stop(); }, stop);
   }
 
@@ -96,6 +118,7 @@ export function createSession({ onLock, onStop, onStatus }) {
   window.addEventListener('pagehide', () => {
     if (stopped) return;
     locked('closed');
+    tabs.postMessage('locked'); // the close beacon wipes the passphrase for every tab (A-60)
     navigator.sendBeacon('/api/close', pageId);
   });
   window.addEventListener('pageshow', event => {
@@ -113,6 +136,8 @@ export function createSession({ onLock, onStop, onStatus }) {
     timeline: request => call('/api/timeline', request),
     show: itemId => call('/api/show', { itemId }),
     startImport: request => call('/api/import', request),
+    /** Works without the passphrase. */
+    stopImport: jobId => answer(post('/api/import/cancel', { jobId })).then(status),
     cancelImport: jobId => call('/api/import/cancel', { jobId }),
     importStatus: () => answer(fetch('/api/import/status', { credentials: 'same-origin', cache: 'no-store' })),
   };
