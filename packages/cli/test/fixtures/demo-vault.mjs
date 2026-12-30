@@ -67,12 +67,12 @@ function mbox() {
 function calendar(name, events) {
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', `X-WR-CALNAME:${name}`,
     ...events.flatMap(([start, summary, location], i) => ['BEGIN:VEVENT', `UID:${name}-${i}`,
-      start.includes('T') ? `DTSTART:${start}` : `DTSTART;VALUE=DATE:${start}`, `SUMMARY:${summary}`, ...(location ? [`LOCATION:${location}`] : []), 'END:VEVENT']),
+      start.includes(':') ? `DTSTART;TZID=${start}` : start.includes('T') ? `DTSTART:${start}` : `DTSTART;VALUE=DATE:${start}`, `SUMMARY:${summary}`, ...(location ? [`LOCATION:${location}`] : []), 'END:VEVENT']),
     'END:VCALENDAR', ''].join('\r\n');
 }
 const HOME = calendar('Home', [
-  ['20261210T160000Z', 'Measure the kitchen', 'At home'], ['20261222T090000Z', 'Boiler service', 'At home'], ['20261224', 'Dinner with Nora'],
-  ['20261227T100000Z', 'Walk with Tobin', 'The old mill'], ['20270112T092000Z', 'Dentist', 'Fennimore Dental'], ['20270113', 'Kitchen worktop is fitted']]);
+  ['20261210T160000Z', 'Measure the kitchen', 'At home'], ['America/Chicago:20261222T090000', 'Boiler service', 'At home'], ['20261224', 'Dinner with Nora'],
+  ['20261227T160000Z', 'Walk with Tobin', 'The old mill'], ['America/Chicago:20270112T092000', 'Dentist', 'Fennimore Dental'], ['20270113', 'Kitchen worktop is fitted']]);
 const CHOIR = calendar('Choir', [['20261121', 'First rehearsal in the school hall'], ['20261219T180000Z', 'Concert', 'Side room']]);
 
 const CONTACTS = [['Nora Fieldling', 'Neighbor. Has the spare key.'], ['Tobin Marsh', 'Walks, bread, ladder.'], ['Ilse Garrow', 'Choir.'],

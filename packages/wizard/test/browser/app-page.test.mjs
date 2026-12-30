@@ -273,7 +273,8 @@ test('a calendar is one item, and its event times are in words, in local time', 
   await page.openItem('Home');
   const text = await page.text('#reader');
   assert.match(text, /WHOLE CALENDAR\s+First event: Thursday, December 10, 2026/u);
-  assert.match(text, /Event: Walk with Tobin\nStart: Sunday, December 27, 2026, 4:00 AM\n/u);
+  assert.match(text, /Event: Walk with Tobin\nStart: Sunday, December 27, 2026, 10:00 AM\n/u, 'an instant');
+  assert.match(text, /Event: Dentist\nStart: Tuesday, January 12, 2027, 9:20 AM \(America\/Chicago\)\n/u, 'a clock time with its zone');
   assert.match(text, /Event: Kitchen worktop is fitted\nStart: Wednesday, January 13, 2027 \(all day\)/u);
   assert.doesNotMatch(text, /\d{4}-\d\d-\d\d/u);
 });
