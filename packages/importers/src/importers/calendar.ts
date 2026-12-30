@@ -19,6 +19,9 @@ export interface ParsedCalendarEvent {
   location?: string;
   dtstart?: string;
   dtend?: string;
+  /** `dtstart` / `dtend` was a date without a time (an all-day event). Absent otherwise; never stored or indexed. */
+  startsAllDay?: true;
+  endsAllDay?: true;
   dtstamp?: string;
   status?: string;
   rrule?: string;
@@ -42,6 +45,12 @@ function unescapeIcalText(value: string): string {
 
 function cleanMailto(value: string): string {
   return value.replace(/^mailto:/i, '').trim();
+}
+
+/** True when a normalized date value came from a date without a time: `VALUE=DATE`, or a bare `YYYYMMDD`. */
+function isAllDay(raw: string, params: Parameters<typeof getParamValue>[0], normalized: string | undefined): boolean {
+  if (!normalized?.endsWith('T00:00:00Z')) return false;
+  return /^\d{8}$/.test(raw) || getParamValue(params, 'VALUE')?.toUpperCase() === 'DATE';
 }
 
 /** Parses RFC 5545 iCalendar content into calendar metadata and VEVENT records. */
@@ -101,9 +110,13 @@ export function parseIcalendar(icsText: string): ParsedCalendar {
         break;
       case 'DTSTART':
         current.dtstart = normalizeTimestamp(rawVal);
+        if (isAllDay(rawVal, params, current.dtstart)) current.startsAllDay = true;
+        else delete current.startsAllDay;
         break;
       case 'DTEND':
         current.dtend = normalizeTimestamp(rawVal);
+        if (isAllDay(rawVal, params, current.dtend)) current.endsAllDay = true;
+        else delete current.endsAllDay;
         break;
       case 'DTSTAMP':
         current.dtstamp = normalizeTimestamp(rawVal);

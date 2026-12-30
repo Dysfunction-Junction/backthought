@@ -159,11 +159,21 @@ function closeTruncatedCalendar(ics: string): string {
 
 const person = (a: { name?: string; address: string }) => (a.name ? `${a.name} <${a.address}>` : a.address);
 
-/** One event's lines. The calendar name is rendered once per item, at the top, not per event. */
-function eventText(ev: ParsedCalendarEvent): string {
+/** The last day of an all-day event: DTEND is the day after it. Never before the first day. */
+function lastDay(ev: ParsedCalendarEvent): string {
+  const day = new Date(Date.parse(ev.dtend!) - 86_400_000).toISOString().slice(0, 10);
+  const first = ev.dtstart?.slice(0, 10);
+  return first !== undefined && day < first ? first : day;
+}
+
+/**
+ * One event's lines. The calendar name is rendered once per item, at the top, not per event. `days` (display only,
+ * A-70) writes an all-day date as a day. The indexed text never does: that would need a new `DERIVER_VERSION`.
+ */
+function eventText(ev: ParsedCalendarEvent, days: boolean): string {
   const lines = [`Event: ${ev.summary ?? '(untitled event)'}`];
-  if (ev.dtstart) lines.push(`Start: ${ev.dtstart}`);
-  if (ev.dtend) lines.push(`End: ${ev.dtend}`);
+  if (ev.dtstart) lines.push(`Start: ${days && ev.startsAllDay ? ev.dtstart.slice(0, 10) : ev.dtstart}`);
+  if (ev.dtend) lines.push(`End: ${days && ev.endsAllDay ? lastDay(ev) : ev.dtend}`);
   if (ev.location) lines.push(`Location: ${ev.location}`);
   if (ev.organizer) lines.push(`Organizer: ${person(ev.organizer)}`);
   if (ev.attendees.length > 0) lines.push(`Attendees: ${ev.attendees.map(person).join(', ')}`);
@@ -189,18 +199,37 @@ export function itemText(parsers: Parsers, mime: string | null, bytes: Buffer, t
 export const MAX_SHOWN_CALENDAR_BYTES = 4 * 1024 * 1024;
 
 /**
- * A-70: the readable text of one item for display, from its plaintext frames, without HTML. Null when its type has no
+ * A-70: the readable text of one item for display, from its plaintext frames (`shownText`). Null when its type has no
  * text. `truncated`: the item is larger than the part that is parsed, or its text is larger than `MAX_TEXT_BYTES`.
  */
 export function displayText(parsers: Parsers, mime: string | null, frames: Iterable<Uint8Array>): { text: string | null; truncated: boolean } {
   const { bytes, truncated } = copyFrames(frames, mediaType(mime) === 'text/calendar' ? MAX_SHOWN_CALENDAR_BYTES : undefined);
   try {
     const budget = new TextBudget();
-    if (!renderItem(parsers, mime, bytes, truncated, budget)) return { text: null, truncated: false };
-    return { text: withoutHtml(budget.text().replace(/\r\n?/gu, '\n')).trim(), truncated: truncated || budget.cut };
+    if (!renderItem(parsers, mime, bytes, truncated, budget, true)) return { text: null, truncated: false };
+    return { text: shownText(mime, budget.text().replace(/\r\n?/gu, '\n')).trim(), truncated: truncated || budget.cut };
   } finally {
     bytes.fill(0);
   }
+}
+
+/** A-70: text for display. Markup in a plain text item is what its author wrote, so it stays; other types lose HTML. */
+export function shownText(mime: string | null, text: string): string {
+  return mediaType(mime) === 'text/plain' ? text : withoutHtml(text);
+}
+
+/**
+ * A-70: the text of an item's timeline snippet, from its first chunk. The title and the date of a mail are shown beside
+ * it, so its snippet starts at the body: after the first blank line, which `renderItem` writes between the header lines
+ * and the body. Without a body in the first chunk it is the sender. Nothing inside the body is removed.
+ */
+export function timelineText(mime: string | null, head: string | null): string {
+  const text = head ?? '';
+  if (mediaType(mime) !== 'message/rfc822') return shownText(mime, text);
+  const blank = text.indexOf('\n\n');
+  const body = blank === -1 ? '' : shownText(mime, text.slice(blank + 2));
+  if (body.trim()) return body;
+  return /^From: (.+)$/mu.exec(blank === -1 ? text : text.slice(0, blank))?.[1] ?? '';
 }
 
 /** A MIME type without its parameters, in lower case. */
@@ -209,11 +238,11 @@ function mediaType(mime: string | null): string {
 }
 
 /** The first line `renderItem` writes for each type, and the text it writes when the item has no title. */
-const TITLE_LINES: Readonly<Record<string, RegExp>> = {
-  'message/rfc822': /^Subject: (?!\(no subject\)$)(.+)$/mu,
-  'text/vcard': /^Contact: (.+)$/mu,
-  'text/calendar': /^(?:Calendar|Event): (?!\(untitled event\)$)(.+)$/mu,
-};
+const TITLE_LINES: ReadonlyMap<string, RegExp> = new Map([ // a Map: the MIME type is stored data, such as `constructor`
+  ['message/rfc822', /^Subject: (?!\(no subject\)$)(.+)$/mu],
+  ['text/vcard', /^Contact: (.+)$/mu],
+  ['text/calendar', /^(?:Calendar|Event): (?!\(untitled event\)$)(.+)$/mu],
+]);
 const MAX_TITLE_CHARS = 200;
 
 /**
@@ -223,12 +252,14 @@ const MAX_TITLE_CHARS = 200;
  */
 export function itemTitle(stored: string | null, mime: string | null, head: string | null): string | null {
   const first = (head ?? '').trimStart().split('\n', 1)[0]!.trimEnd();
-  const title = stored ?? TITLE_LINES[mediaType(mime)]?.exec(first)?.[1] ?? '';
-  return oneLine(withoutHtml(title), MAX_TITLE_CHARS) || null;
+  const title = stored ?? TITLE_LINES.get(mediaType(mime))?.exec(first)?.[1] ?? '';
+  return oneLine(shownText(mime, title), MAX_TITLE_CHARS) || null;
 }
 
-/** Render the item's text into `budget`. False when its type has no text deriver. A parse failure adds no text. */
-function renderItem(parsers: Parsers, mime: string | null, bytes: Buffer, truncated: boolean, budget: TextBudget): boolean {
+/** Render the item's text into `budget`. False when its type has no text deriver. A parse failure adds no text. `days`: see `eventText`. */
+function renderItem(
+  parsers: Parsers, mime: string | null, bytes: Buffer, truncated: boolean, budget: TextBudget, days = false,
+): boolean {
   const type = (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();
   if (!['message/rfc822', 'text/vcard', 'text/calendar', 'text/plain'].includes(type)) return false;
   try {
@@ -255,7 +286,7 @@ function renderItem(parsers: Parsers, mime: string | null, bytes: Buffer, trunca
       if (calendar.calendarName) budget.add(`Calendar: ${calendar.calendarName}\n\n`);
       calendar.events.forEach((ev, i) => {
         if (budget.full) budget.cut = true;
-        else budget.add((i > 0 ? '\n\n' : '') + eventText(ev));
+        else budget.add((i > 0 ? '\n\n' : '') + eventText(ev, days));
       });
     } else {
       budget.add(new TextDecoder().decode(bytes));

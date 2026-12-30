@@ -1,14 +1,17 @@
 // A-70 (D-28): `search`, `timeline` and `show` through the command line. All data is synthetic.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as importers from 'importers';
+import { decodeKeyring, decodeVaultMetadata, ensureCollectionKeys, VaultWriter } from 'vault';
 import { syntheticEmail, writeZipArchive } from 'importers/fixtures';
 import { parseCommandLine, parseCursor } from '../dist/args.js';
-import { displayText, itemTitle, MAX_DERIVE_BYTES, MAX_TEXT_BYTES } from '../dist/derive.js';
+import * as derive from '../dist/derive.js';
 import { printable, withoutHtml } from '../dist/html.js';
 import { cleanEnv, initVault, PASSPHRASE, runBin, runInline, scratch } from './helpers.mjs';
 
+const { DERIVER_VERSION, displayText, itemTitle, loadProjection, MAX_DERIVE_BYTES, MAX_TEXT_BYTES } = derive;
 const WORDS = { plain: 'plovastrine', html: 'mirquellon', partner: 'tazzelwick', event: 'quellivarn', person: 'Zorvelda' };
 
 const mail = (id, date, subject, body, type = 'text/plain') => [
@@ -21,6 +24,27 @@ const CALENDAR = [
   'DESCRIPTION:<p>Bring <b>cake</b></p><script>alert(1)</script><a href="x">link</a>', 'END:VEVENT', 'END:VCALENDAR', '',
 ].join('\r\n');
 const CONTACT = ['BEGIN:VCARD', 'VERSION:3.0', `FN:${WORDS.person} Example`, 'END:VCARD', ''].join('\r\n');
+
+/** Add one plain text item with the vault writer: no importer makes one. */
+function plantText(home, text) {
+  const directory = join(home, 'vault');
+  const collection = 'me/test-only-notes';
+  const vaultId = decodeVaultMetadata(readFileSync(join(directory, 'VAULT.json'))).vault_id;
+  const keyId = ensureCollectionKeys(join(directory, 'keyring', 'keyring.json'), vaultId, { passphrase: PASSPHRASE }, 'me', [collection]).keyIds.get(collection);
+  const unlocked = decodeKeyring(readFileSync(join(directory, 'keyring', 'keyring.json')), { passphrase: PASSPHRASE }, vaultId);
+  const writer = VaultWriter.open(directory, unlocked);
+  try {
+    const bytes = Buffer.from(text, 'utf8');
+    const size = bytes.length;
+    const [blob] = writer.appendBatch([{ type: 'blob', keyId, plaintext: bytes }]);
+    writer.appendBatch([{ type: 'event', keyId, event: {
+      ts: '2026-12-17T00:00:00Z', kind: 'item.imported', profile: 'me', collection, sensitivity: 'personal', source: 'test-only', tags: [],
+      body: { blob: blob.id, path: 'note.txt', mime: 'text/plain', size, item_key: 'a'.repeat(64) },
+    } }]);
+  } finally {
+    writer.release();
+  }
+}
 
 async function home(t) {
   const dir = scratch(t, 'foundry-read-');
@@ -91,7 +115,14 @@ test('search, timeline and show: dates, titles, filters, paging, readable text w
   assert.equal(all.items[0].itemDate, '2024-03-10T00:00:00.000Z');
   assert.equal(all.items[3].itemDate, '1901-01-01T00:00:00.000Z');
   assert.equal(all.next, null);
-  assert.match(all.items[2].snippet, /^Subject: Plain news From: /u);
+  assert.match(all.items[2].snippet, /^I don't know plovastrine\./u, 'the body, not the header lines');
+  assert.match(all.items[1].snippet, /^Hello mirquellon/u);
+  assert.match(await h.ok(['timeline']), /event \d+ {2}Plain news \| I don't know/u);
+  // The newest match, also when an older one matches better.
+  const sorted = (await h.json(['search', 'Plain OR news OR Hello OR old', '--fts', '--sort', 'newest'])).results;
+  assert.deepEqual(sorted.map(hit => hit.itemDate.slice(0, 4)), ['2023', '2023', '1901']);
+  assert.equal(sorted[0].title, 'Web page');
+  assert.deepEqual(Object.keys(sorted[0]), Object.keys(plain));
   assert.ok(all.items.every(item => [...item.snippet].length <= 200));
   const withUndated = await h.json(['timeline', '--undated']);
   assert.equal(withUndated.items.at(-1).itemId, person.itemId);
@@ -190,15 +221,94 @@ test('arguments: stdin values need a stdin credential, and positions and dates a
     ['timeline', '--before', 'planted'], ['timeline', '--before', '2024-01-01T00:00:00.000Z_0'], ['timeline', '--before', 'undated_5'],
     ['timeline', '--before', '2024-13-01T00:00:00.000Z_5'], ['timeline', '--from', '+012345-01-01T00:00:00Z'],
     ['timeline', '--before', '2024-01-01T00:00:00.000Z_5', '--before-stdin', '--passphrase-stdin'], ['timeline', '--tier', 'public'],
-    ['search', 'q', '--imported-from', 'planted'], ['show', '1', '--limit', '3'],
+    ['search', 'q', '--imported-from', 'planted'], ['search', 'q', '--sort', 'planted'], ['search', 'q', '--sort', 'Newest'], ['timeline', '--sort', 'newest'], ['show', '1', '--limit', '3'],
   ]) usage(argv);
   // The secret guard refuses a value next to the flag that reads it from stdin, and any extra word.
   for (const argv of [['search', 'planted', '--query-stdin', '--passphrase-stdin'], ['show', '1', '--id-stdin', '--passphrase-stdin'],
     ['timeline', 'planted'], ['show', '1', 'planted']]) assert.throws(() => parse(argv), /secrets/iu);
   assert.deepEqual(parse(['timeline', '--undated', '--before', 'undated_5']).before, { sourceAt: null, eventSeq: 5 });
   assert.deepEqual(parseCursor('2024-01-01T00:00:00.000Z_5', false), { sourceAt: '2024-01-01T00:00:00.000Z', eventSeq: 5 });
+  assert.equal(parse(['search', 'q', '--sort', 'newest']).filters.sort, 'newest');
   const parsed = parse(['search', 'q', '--fts', '--imported-from', '2024-01-01', '--imported-until', '2025-01-01']);
   assert.deepEqual([parsed.filters.fts, parsed.filters.importedFrom, parsed.filters.importedUntil], [true, '2024-01-01', '2025-01-01']);
+});
+
+const ALL_DAY = [
+  'BEGIN:VCALENDAR', 'X-WR-CALNAME:Home', 'BEGIN:VEVENT', 'SUMMARY:Trip', 'DTSTART;VALUE=DATE:20241224', 'DTEND;VALUE=DATE:20241227', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:One day', 'DTSTART:20240229', 'DTEND:20240301', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:Bad end', 'DTSTART:20240229', 'DTEND:20240229', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:No end', 'DTSTART:20240229', 'END:VEVENT',
+  'BEGIN:VEVENT', 'SUMMARY:Timed', 'DTSTART:20241224T000000Z', 'DTEND:20241225T000000Z', 'END:VEVENT', 'END:VCALENDAR', '',
+].join('\r\n');
+
+test('show writes an all-day event as days, with the last day included; timed events stay instants', () => {
+  assert.equal(displayText(importers, 'text/calendar', [Buffer.from(ALL_DAY)]).text, [
+    'Calendar: Home', '', 'Event: Trip', 'Start: 2024-12-24', 'End: 2024-12-26', '', 'Event: One day', 'Start: 2024-02-29', 'End: 2024-02-29', '',
+    'Event: Bad end', 'Start: 2024-02-29', 'End: 2024-02-29', '', 'Event: No end', 'Start: 2024-02-29', '',
+    'Event: Timed', 'Start: 2024-12-24T00:00:00Z', 'End: 2024-12-25T00:00:00Z',
+  ].join('\n'));
+});
+
+test('the indexed text of an all-day event is the same as in v0.1, with the same deriver version', async () => {
+  // This text was checked against the code before the all-day change. If it changes, DERIVER_VERSION must change too.
+  const { version, derive: chunks } = await loadProjection();
+  assert.deepEqual([version, DERIVER_VERSION], [2, 2]);
+  assert.deepEqual([...chunks({ mime: 'text/calendar' }, [Buffer.from(ALL_DAY)])], [[
+    'Calendar: Home', '', 'Event: Trip', 'Start: 2024-12-24T00:00:00Z', 'End: 2024-12-27T00:00:00Z', '',
+    'Event: One day', 'Start: 2024-02-29T00:00:00Z', 'End: 2024-03-01T00:00:00Z', '',
+    'Event: Bad end', 'Start: 2024-02-29T00:00:00Z', 'End: 2024-02-29T00:00:00Z', '', 'Event: No end', 'Start: 2024-02-29T00:00:00Z', '',
+    'Event: Timed', 'Start: 2024-12-24T00:00:00Z', 'End: 2024-12-25T00:00:00Z',
+  ].join('\n')]);
+});
+
+test('a timeline snippet of a mail starts at its body, or is the sender when the first chunk holds no body', () => {
+  const { timelineText } = derive;
+  const from = `Ann <${syntheticEmail('ann')}>`;
+  const head = `Subject: Hi\nFrom: ${from}\nTo: x\nDate: 2024-01-01T00:00:00Z`;
+  const mime = 'message/rfc822';
+  assert.equal(timelineText(mime, `${head}\n\nFrom: a line of the body\nSubject: too\n\nTo: end`), 'From: a line of the body\nSubject: too\n\nTo: end');
+  assert.equal(timelineText(mime, `${head}\n\n<p>Hello <b>you</b></p>`).trim(), 'Hello  you');
+  for (const none of [head, `${head}\n\n`, `${head}\n\n<img src=x>`]) assert.equal(timelineText(mime, none), from, none);
+  assert.equal(timelineText(mime, 'Subject: From: x'), '');
+  assert.equal(timelineText(mime, null), '');
+  for (const type of ['text/plain', 'text/calendar', 'text/vcard']) assert.equal(timelineText(type, `${head}\n\nBody`), `${head}\n\nBody`);
+});
+
+test('markup in a plain text item is kept in show, search and timeline; in a mail it is removed', async t => {
+  const h = await home(t);
+  plantText(h.vault, 'Use <button>Submit</button> for\u0007 the zorblatticle form.');
+  const literal = 'Use <button>Submit</button> for';
+  const [hit] = (await h.json(['search', 'zorblatticle'])).results;
+  assert.ok(hit.snippet.startsWith(literal), hit.snippet);
+  const row = (await h.json(['timeline', '--undated'])).items.find(item => item.itemId === hit.itemId);
+  assert.ok(row.snippet.startsWith(literal), row.snippet);
+  assert.ok((await h.json(['show', hit.itemId])).text.startsWith(literal));
+  for (const argv of [['search', 'zorblatticle'], ['timeline', '--undated'], ['show', hit.itemId]]) {
+    const text = await h.ok(argv);
+    assert.ok(text.includes(`${literal} the`), argv[0]);
+    assert.ok(!text.includes('\u0007'), argv[0]);
+  }
+  assert.doesNotMatch(displayText(importers, 'message/rfc822', [Buffer.from(mail(1, '', 'Sub', 'Use <button>Submit</button>'))]).text, /<\/?button/u);
+  assert.equal(itemTitle('Use <b>', 'Text/Plain; charset=utf-8', null), 'Use <b>');
+  assert.equal(itemTitle('Use <b>', 'message/rfc822', null), 'Use');
+});
+
+test('a MIME type that names an Object.prototype member gives no title', () => {
+  for (const mime of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) assert.equal(itemTitle(null, mime, 'hello'), null, mime);
+});
+
+test('withoutHtml takes linear time on a long run of spaces', () => {
+  // The first version took 8 s for 80,000 spaces, and four times as long for each doubling.
+  const started = performance.now();
+  assert.equal(withoutHtml(`<p>${' '.repeat(200_000)}x \t\ny`), `${' '.repeat(200_001)}x\ny`);
+  const took = performance.now() - started;
+  assert.ok(took < 5_000, `${Math.round(took)} ms`);
+});
+
+test('only <style> and <script> blocks are dropped, not elements whose names start the same way', () => {
+  assert.equal(withoutHtml('a<stylesheet>keep</stylesheet><style>x</style>b').replace(/ +/gu, ' '), 'a<stylesheet>keep b');
+  assert.equal(withoutHtml('a<scripture>keep</scripture><script>x</script>b').replace(/ +/gu, ' '), 'a<scripture>keep b');
+  for (const open of ['<style>', '<STYLE type="a">', '<style\n>', '<style/>']) assert.equal(withoutHtml(`a${open}x</style>b`), 'a b', open);
 });
 
 test('displayText says when text was cut, by the input limit and by the text limit', () => {
@@ -241,7 +351,10 @@ test('titles come from the first line of the text; HTML and control characters a
   }
   assert.doesNotMatch(withoutHtml(`<img alt="a>b" title="<c" ${'x'.repeat(9000)}>`), /<\/?img/iu);
   const started = Date.now();
-  for (const piece of ['<b ', '<style>', '<!--', '<script', '</p', '<', '<x a', '<x:', 'x ']) withoutHtml(piece.repeat(Math.floor(MAX_TEXT_BYTES / piece.length)));
+  for (const piece of ['<b ', '<style>', '<!--', '<script', '</p', '<', '<x a', '<x:', 'x ', '\n', ' \n', '\t', '<a ', '<a a', '<a:a',
+    '<br ', '</a ', '<style ', '<style>x</style>', '<stylesheet', '<!-- -->', '<!-- ', '&amp;', '<p>', 'a']) {
+    for (const start of ['<p>', '<p><a ', '<p><a', '<p></a']) withoutHtml(start + piece.repeat(Math.floor(MAX_TEXT_BYTES / piece.length)));
+  }
   assert.ok(Date.now() - started < 20_000, 'linear time on hostile text');
   assert.equal(printable('a\u001b[31mb\u0007\u009bc\n\td\u202e'), 'a[31mbc\n\td');
 });

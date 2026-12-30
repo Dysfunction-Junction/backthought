@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import {
   initializeSchema, MAX_QUERY_WORDS, openSqlDriver, readIndexItem, search, searchIndex, timeline, timelineIndex, updateIndex,
 } from '../dist/index.js';
+import { plainQuery } from '../dist/query.js';
 import { ids, note, syntheticVault, systemEvent, tombstone } from './fixture.mjs';
 
 function fixture(t) {
@@ -103,6 +104,42 @@ test('the last word matches exactly the stored stems that start with it', t => {
     }
   }
   assert.equal(missed, 0, `${missed} of ${total} expected matches are missing`);
+});
+
+test('the index vocabulary cannot make one prefix grow past 200 lookups', t => {
+  // `kay` changes when it is stemmed, so every next character in the index is a candidate.
+  const db = indexOf(t, Array.from({ length: 3000 }, (_, i) => `kay${String.fromCodePoint(0x4e00 + i)}`));
+  let lookups = 0;
+  const counted = Object.create(db, {
+    exec: { value: sql => db.exec(sql) },
+    prepare: { value: sql => {
+      const statement = db.prepare(sql);
+      if (!sql.includes('term >= ?')) return statement;
+      return { get: (...values) => { lookups++; return statement.get(...values); } };
+    } },
+  });
+  const expression = plainQuery(counted, 'kay');
+  assert.ok(lookups > 100 && lookups <= 201, `${lookups} lookups`);
+  assert.ok(expression.split(' OR ').length <= 201);
+  assert.ok(found(db, 'kay').length >= 199);
+});
+
+test('sort newest takes the newest of all matches, not of the best ones; undated items come last', t => {
+  // The oldest items score best (short text), so a sort of the best two would give the wrong ones.
+  const texts = ['lamp', 'lamp', 'lamp', ...Array.from({ length: 6 }, (_, i) => `lamp ${'filler word '.repeat(10 + i)}`), 'lantern'];
+  const dates = ['2001-01-01T00:00:00.000Z', null, null, '2020-01-01T00:00:00.000Z', '2024-05-01T00:00:00.000Z', '2024-05-01T00:00:00.000Z',
+    '1950-01-01T00:00:00.000Z', '2023-01-01T00:00:00.000Z', '9999-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z'];
+  const db = indexOf(t, texts, dates);
+  // A second chunk for one item: it appears once, with its better chunk.
+  db.exec("INSERT INTO chunks VALUES (100, '5', 1, 'lamp lamp')");
+  const order = options => search(db, 'lamp', options).map(hit => hit.event_seq);
+  const all = [9, 6, 5, 8, 4, 1, 7, 3, 2];
+  for (let limit = 1; limit <= 10; limit++) assert.deepEqual(order({ sort: 'newest', limit }), all.slice(0, limit), `limit ${limit}`);
+  assert.equal(search(db, 'lamp', { sort: 'newest', limit: 3 })[2].snippet, 'lamp lamp');
+  assert.deepEqual(order({ sort: 'newest', until: '2021-01-01' }), [4, 1, 7]);
+  assert.deepEqual(order({ sort: 'best', limit: 3 }), order({ limit: 3 }));
+  assert.ok(order({ limit: 4 }).includes(1), 'the default is still the best match');
+  assert.deepEqual(Object.keys(search(db, 'lamp', { sort: 'newest' })[0]), Object.keys(search(db, 'lamp')[0]));
 });
 
 test('a raw expression works with fts, and a bad one is a QUERY error without the input', t => {
