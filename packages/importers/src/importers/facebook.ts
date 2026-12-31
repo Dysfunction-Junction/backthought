@@ -94,8 +94,9 @@ function readMessage(element: Buffer): { time?: string; sender: string; text: st
   for (const name of MEDIA_NAMES) {
     const span = spans[name];
     if (span === undefined) continue;
-    let count = 0;
-    for (const _file of arrayElements(element, span) ?? [span]) count++;
+    const files = arrayElements(element, span);
+    let count = files === undefined && element[span.start] === 0x7b ? 1 : 0; // a sticker is one object
+    for (const _file of files ?? []) count++;
     if (count > 0) parts.push(`[${count === 1 ? MEDIA[name] : `${count} ${MEDIA[name]}s`}]`);
   }
   const seconds = numberOf(element, spans.call_duration);

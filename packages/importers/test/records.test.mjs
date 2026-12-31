@@ -165,12 +165,18 @@ test('a long text is read in pieces, and nothing of it changes', () => {
       for (const [i, piece] of pieces.entries()) assert.ok(!(piece.endsWith('\r') && pieces[i + 1]?.startsWith('\n')), raw);
     }
   }
+  for (const escape of ['\\n', '\\u000a', '\\r', '\\r\\n', '\\udc00', '\\ud83d', '\\ud83d\\ude00', '\\\\r\\n']) {
+    const bytes = Buffer.from(`"${escape.repeat(5_000)}"`);
+    const pieces = [...stringPieces(bytes, { start: 0, end: bytes.length }, 64)];
+    assert.ok(Math.max(...pieces.map(piece => piece.length)) <= 66, `${escape}: no piece grows without an end`);
+  }
   const text = 'A line \u4e16\r\nand\u202e more \u{1f600} '.repeat(200_000);
   const shown = textOf(record({ text }));
   const whole = text.replaceAll('\r\n', '\n').replaceAll('\u202e', '');
   assert.ok(shown.length > 1024 * 1024 && shown.length < 1.2 * 1024 * 1024, 'no more than anyone will see');
   assert.equal(shown.slice('Title: A note\n\n'.length), whole.slice(0, shown.length - 'Title: A note\n\n'.length));
-  assert.ok(textOf(record({ text: `${' '.repeat(3_000_000)}end` })).endsWith(' end'), 'a long blank start');
+  assert.ok(textOf(record({ text: `${' '.repeat(1_000_000)}end` })).endsWith(' end'), 'a long blank start');
+  assert.equal(textOf(record({ text: `${' '.repeat(3_000_000)}end` })), 'Title: A note', 'blank as far as anyone will see');
 });
 
 test('the kept pieces of a line are wiped when the file fails', async t => {

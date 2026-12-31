@@ -188,6 +188,39 @@ it('while another vault is unfinished, the first one stays protected, also in st
   assert.deepEqual(saved(), pointer);
 });
 
+it('step 2 of the setup never puts a vault inside the one in use, or around it', async t => {
+  const { dir, env, first } = folders(t);
+  const yes = { acknowledgeCloudSync: true };
+  const app = await open(t, { env });
+  const step2 = path => app.post('/api/step/2', { path, ...yes });
+  const link = join(dir, 'link');
+  const refused = async (home, around) => {
+    const before = everyFile(home);
+    symlinkSync(home, link, 'junction');
+    for (const path of [join(home, 'sub'), around]) assert.match((await step2(path)).error ?? '', /inside the vault you are using now, or around it/u, path);
+    assert.match((await step2(join(link, 'sub'))).error ?? '', /through a link/u);
+    rmSync(link, { recursive: true });
+    assert.equal((await app.post('/api/state')).home, home);
+    assert.equal(existsSync(join(home, 'sub')), false);
+    assert.deepEqual(everyFile(home), before);
+    assert.equal((await step2(home)).ok, true, 'the same folder again');
+  };
+  // The first setup. Before there is a vault, the folder may still change, also to one around it.
+  assert.equal((await step2(join(dir, 'early', 'deeper'))).ok, true);
+  assert.equal((await step2(join(dir, 'early'))).ok, true);
+  assert.equal((await step2(first)).ok, true);
+  await setUp(app.post, PASS, false);
+  await refused(first, dir); // the recovery key is not confirmed
+  // The same for another vault, beside the first one.
+  const other = join(dir, 'outer', 'other');
+  const second = await open(t, { env });
+  app.post = second.post;
+  assert.equal((await second.use('new', other, yes)).ok, true);
+  await setUp(second.post, OTHER_PASS, false);
+  await refused(other, join(dir, 'outer'));
+  assert.equal((await step2(first)).ok, true, 'the way back');
+});
+
 for (const way of ['groups', 'full key']) {
   it(`the saved home changes after the progress, and a failure can be tried again (${way})`, async t => {
     const { dir, env, first } = folders(t);

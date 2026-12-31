@@ -195,8 +195,8 @@ export function stringOf(bytes: Buffer, span: JsonSpan | undefined): string | un
   return (parseSpan(bytes, span) as string).toWellFormed();
 }
 
-const LINE_FEED = /^\\(?:n|u000a)/iu;
-const LOW_SURROGATE = /^\\ud[c-f]/iu;
+/** Two escapes that belong together: CR and LF, or the two halves of one character. */
+const PAIR = /^(?:\\(?:r|u000d)\\(?:n|u000a)|\\ud[89ab][0-9a-f]{2}\\ud[c-f])/iu;
 
 /**
  * The string in a span, in pieces of about `size` bytes, so that nobody has to hold a long text as a whole. Joined, they
@@ -206,12 +206,11 @@ export function* stringPieces(bytes: Buffer, span: JsonSpan, size: number): Gene
   const end = span.end - 1; // the quotes stay out
   let start = span.start + 1;
   let at = start;
+  let last = start; // where the step before `at` began
   while (start < end) {
-    for (; at < end; at += bytes[at] !== BACKSLASH ? 1 : bytes[at + 1] === 0x75 ? 6 : 2) {
+    for (; at < end; last = at, at += bytes[at] !== BACKSLASH ? 1 : bytes[at + 1] === 0x75 ? 6 : 2) {
       if (at - start < size || (bytes[at]! & 0xc0) === 0x80) continue;
-      if (bytes[at] !== BACKSLASH) break;
-      const escape = bytes.toString('latin1', at, at + 6);
-      if (!LINE_FEED.test(escape) && !LOW_SURROGATE.test(escape)) break;
+      if (bytes[at] !== BACKSLASH || !PAIR.test(bytes.toString('latin1', last, at + 6))) break;
     }
     yield (JSON.parse(`"${bytes.toString('utf8', start, at)}"`) as string).toWellFormed();
     start = at;

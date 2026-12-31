@@ -701,8 +701,14 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       sendJson(response, 200, { ok: false, error: 'A new vault cannot be inside your first vault, or around it. Choose another folder.' });
       return;
     }
-    if (earlierHome !== undefined && !back) {
-      const found = inspectNoSymlinkPath(normalized, process.platform); // a link could lead into the first vault
+    // The vault in use now counts too, also while its recovery key is not confirmed. The same folder again is fine.
+    const leavesVault = !back && activeHome !== undefined && !samePlace(normalized, activeHome) && deriveWizardState(activeHome).vaultExists;
+    if (leavesVault && overlaps(normalized, activeHome!)) {
+      sendJson(response, 200, { ok: false, error: 'A new vault cannot be inside the vault you are using now, or around it. Choose another folder.' });
+      return;
+    }
+    if (leavesVault || (earlierHome !== undefined && !back)) {
+      const found = inspectNoSymlinkPath(normalized, process.platform); // a link could lead into one of these vaults
       if (!found.ok && found.reason === 'symlink') {
         sendJson(response, 200, { ok: false, error: 'This path goes through a link. Enter the real path of the folder.' });
         return;

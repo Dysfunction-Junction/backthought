@@ -155,6 +155,27 @@ test('Facebook: the files of a chat are one list, a month is one item, and broke
   for (const path of ['your_instagram_activity/messages/inbox/a/message_1.json', `x/${FB}/message_1.json`, `${FB}/message_1.html`, `${FB}/photos/message_1.json`]) assert.ok(!facebookImporter.matches({ path }));
 });
 
+test('Facebook: attachments are counted only when there are some', async () => {
+  const fields = [{ photos: null }, { photos: 7 }, { photos: 'x' }, { photos: [] }, { photos: { uri: 'a' } }, { sticker: { uri: 'a' } }, { videos: [{ uri: 'a' }, { uri: 'b' }] }];
+  const { items } = await split(facebookImporter, file(`${FB}/message_1.json`, thread(fields.map((more, i) => message(`2024-04-02T10:0${i}:00Z`, 'A', more)))));
+  assert.deepEqual(items[0].text.split('\n').filter(line => line.startsWith('2024-04-02 ')).map(line => line.slice('2024-04-02 10:00 A:'.length).trim()), ['', '', '', '', '[photo]', '[sticker]', '[2 videos]']);
+});
+
+test('the groups that wait behind an item are wiped when the reader stops', async t => {
+  const made = [];
+  const alloc = Buffer.alloc;
+  t.after(() => { Buffer.alloc = alloc; });
+  const history = file(HISTORY, { 'Browser History': [1, 2, 3].map(day => visit(`2024-03-0${day}T10:00:00Z`, `velmoquist ${day}`)) });
+  Buffer.alloc = (...args) => { const bytes = alloc.apply(Buffer, args); made.push(bytes); return bytes; };
+  const items = chromeImporter.split(history)[Symbol.asyncIterator]();
+  assert.equal((await items.next()).done, false);
+  Buffer.alloc = alloc;
+  const waiting = made.filter(bytes => /velmoquist [123]/u.test(bytes.toString()));
+  assert.ok(waiting.length >= 3);
+  await items.return();
+  for (const bytes of waiting) assert.doesNotMatch(bytes.toString(), /velmoquist/u);
+});
+
 test('Facebook: a damaged file does not hide the other files of its chat, and good text is not "repaired"', async () => {
   const one = file(`${FB}/message_1.json`, JSON.stringify(thread([message('2024-04-02T10:00:00Z', 'A', { content: 'caf\u00e9 and \u20ac' })])).slice(0, -60));
   const two = file(`${FB}/message_2.json`, thread([message('2024-03-02T10:00:00Z', 'A', { content: 'caf\u00e9' })]));

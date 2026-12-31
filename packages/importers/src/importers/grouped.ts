@@ -59,16 +59,22 @@ export async function* splitGrouped(files: readonly ArchiveEntry[], source: Grou
   };
   const groups = new ElementGroups();
   function* items(closed: readonly ElementGroup[]): Generator<RawItem> {
-    for (const group of closed) {
-      const { parts, path, sourceTs } = source.itemOf(group);
-      const stream = ownedStream(parts);
-      let resumed = false;
-      try {
-        yield { bytes: stream, bytesHandedOver: true, path, mime: source.mime, ...(sourceTs !== undefined ? { sourceTs } : {}), tags: source.tags };
-        resumed = true;
-      } finally {
-        if (!resumed) stream.destroy();
+    let handedOver = 0;
+    try {
+      for (const group of closed) {
+        const { parts, path, sourceTs } = source.itemOf(group);
+        const stream = ownedStream(parts);
+        handedOver++;
+        let resumed = false;
+        try {
+          yield { bytes: stream, bytesHandedOver: true, path, mime: source.mime, ...(sourceTs !== undefined ? { sourceTs } : {}), tags: source.tags };
+          resumed = true;
+        } finally {
+          if (!resumed) stream.destroy();
+        }
       }
+    } finally {
+      for (const { elements } of closed.slice(handedOver)) elements.fill(0); // the reader stopped before these
     }
   }
   try {
