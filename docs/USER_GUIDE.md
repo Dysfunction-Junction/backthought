@@ -43,10 +43,10 @@ run the standard Windows installation wizard:
   encrypted-index module as normal files on disk (never downloads anything from
   the internet).
 - Adds a **BackThought** icon to your desktop and to the Start Menu. Both open
-  **BackThought Setup** in your browser. The desktop icon is optional: clear
+  BackThought in your browser: the setup the first time, and your vault after that. The desktop icon is optional: clear
   "Create a desktop shortcut" during setup if you do not want it. If you already
   have a shortcut named BackThought that setup did not create, setup leaves it alone.
-- Offers an optional checkbox to launch setup right away, and
+- Offers an optional checkbox to open BackThought right away, and
   optionally adds `<install folder>\bin` to your user `PATH` (preserving every
   other entry and leaving system `PATH` untouched).
 - Uninstall cleanly from **Windows Settings -> Apps -> Installed apps**.
@@ -129,6 +129,29 @@ backthought import /path/to/takeout.zip
 ```
 
 ## 3. Search
+
+### In your browser
+
+Double-click the BackThought icon, or run:
+
+```sh
+backthought open
+```
+
+Enter your passphrase. Then you can search, scroll the timeline, read an item, and import another
+Takeout export. The page is served by your own computer (`127.0.0.1`) and loads nothing from the internet.
+Mail and other items are shown as plain text, so nothing in them can run or load.
+
+- **Show only** limits the search and the timeline to mail, calendar or contacts. A whole calendar is one item.
+- **Lock now** clears the page and forgets the passphrase. BackThought also locks itself after 15 minutes without
+  use, and when you close the tab. A lock in one tab locks the others.
+- **An import goes on after a lock** and when you close the tab, and stops by itself when it is done. Unlock again
+  after it. **Stop import** on the lock screen ends it early; you can run the same import again later.
+- While an import runs, search and reading wait until it is finished.
+- Other programs that run under your user account can see the path of an import, and the source and dates that you
+  filter by, but not your search words. See [LIMITS.md](LIMITS.md) for what BackThought cannot protect.
+
+### In a terminal
 
 Search everything in your encrypted working index locally:
 

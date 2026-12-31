@@ -10,10 +10,11 @@
  * - Fixed endpoint list only: static files, heartbeat, close, state, unlock, Step 1 (`check`), Step 2 (location &
  *   cloud-sync check), Step 3 (`init`, 4-group recovery confirm, restart `verify-recovery`, lost-key
  *   `vault rekey --all`), Step 4 (second copy check/init/schedule/skip), Step 5 (profiles & consent, masked),
- *   Step 6 (archive check, async import start/status/cancel/skip). Every other path returns 404.
+ *   Step 6 (archive check, async import start/status/cancel/skip), and the app page (D-28 part B: `search`,
+ *   `timeline`, `show`, `lock`, `status`). Every other path returns 404.
  * - Secrets arrive only in POST bodies (raw body Buffer zeroed immediately after parsing), never in URLs, logs,
  *   pointer/settings/state files, or `/api/state`.
- * - At most ONE keyed child runs at a time (`409 busy`); keyless status/check calls may overlap.
+ * - At most ONE keyed child runs at a time (`409 busy`; the app's reads wait their turn instead); keyless status/check calls may overlap.
  * - Browser disconnect never kills an in-flight `vault rekey --all` or `import` (A-62, A-64); Ctrl+C cancels both.
  */
 import { Buffer } from 'node:buffer';
@@ -41,7 +42,9 @@ import type { PointerInspection } from './pointer.ts';
 import {
   cleanWizardTempFiles, deriveWizardState, writeSettings, writeWizardProgress,
 } from './state.ts';
-import type { HardwareTier } from './state.ts';
+import type { DerivedWizardState, HardwareTier } from './state.ts';
+import { LOCKED, readAnswer, readRequest } from './read-side.ts';
+import type { ReadCommand } from './read-side.ts';
 
 export type CloseReason = 'closed' | 'heartbeat' | 'timeout' | 'interrupted';
 
@@ -50,6 +53,8 @@ export interface WizardOptions {
   cliEntry: string;
   /** Explicit Foundry home override (`--vault` or `FOUNDRY_HOME`). Locks Step 2 and never writes a pointer. */
   vault?: string;
+  /** What `/` shows: always the setup, or (`backthought open`) the app once the setup is finished. Default: 'setup'. */
+  page?: 'setup' | 'app';
   /** Environment for the children and pointer/cloud-sync checks. Default: `process.env`. */
   env?: Record<string, string | undefined>;
   /** Backstop when no request arrives for this long and no child runs. Default: 5 minutes. */
@@ -95,6 +100,8 @@ const MAX_PAGE_INSTANCES = 1024;
 const RECOVERY_GROUP_COUNT = 14;
 const RECOVERY_CHALLENGE_COUNT = 4;
 const MAX_UNLOCK_BACKOFF_MS = 5000;
+/** How often a waiting read looks whether it is its turn. */
+const READ_TURN_MS = 20;
 
 const PROFILE_KINDS = new Set<string>(['me', 'partner', 'child', 'other']);
 const CONSENT_KINDS = new Set<string>(['partner', 'child', 'other']);
@@ -104,6 +111,14 @@ const COPY_LABEL_RE = /^[A-Za-z0-9._-]{1,32}$/u;
 
 const STATIC: Readonly<Record<string, { file: string; type: string }>> = {
   '/': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/setup': { file: 'index.html', type: 'text/html; charset=utf-8' },
+  '/base.css': { file: 'base.css', type: 'text/css; charset=utf-8' },
+  '/app': { file: 'app.html', type: 'text/html; charset=utf-8' },
+  '/app.css': { file: 'app.css', type: 'text/css; charset=utf-8' },
+  '/app.js': { file: 'app.js', type: 'text/javascript; charset=utf-8' },
+  '/app-parts.js': { file: 'app-parts.js', type: 'text/javascript; charset=utf-8' },
+  '/app-session.js': { file: 'app-session.js', type: 'text/javascript; charset=utf-8' },
+  '/icon.svg': { file: 'icon.svg', type: 'image/svg+xml' },
   '/wizard.css': { file: 'wizard.css', type: 'text/css; charset=utf-8' },
   '/wizard.js': { file: 'wizard.js', type: 'text/javascript; charset=utf-8' },
 };
@@ -131,6 +146,12 @@ const JSON_POST_PATHS = new Set([
   '/api/step/6/skip',
   '/api/import',
   '/api/import/cancel',
+  '/api/search',
+  '/api/timeline',
+  '/api/show',
+  '/api/lock',
+  '/api/active',
+  '/api/status',
 ]);
 
 /** The page and its files: same-origin, so the page's POSTs (the close beacon too) carry the real Origin (B1). */
@@ -150,6 +171,10 @@ const SECURITY_HEADERS: Readonly<Record<string, string>> = {
 const LINK_USED_PAGE = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>BackThought wizard</title></head>'
   + '<body><p>This wizard link was already used or is not valid. Each link works once. To start again, stop '
   + '<code>backthought wizard</code> with Ctrl+C and run it again.</p></body></html>';
+
+const APP_LINK_USED_PAGE = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>BackThought</title></head>'
+  + '<body><p>This BackThought link was already used or is not valid. Each link works once. To start again, close the '
+  + 'black BackThought window and open BackThought again.</p></body></html>';
 
 const REKEY_UNKNOWN_GUIDANCE = 'The key rotation did not report a clean result. Either your previous passphrase '
   + 'or your new passphrase may now be active. Try the lost recovery key flow again using whichever passphrase works.';
@@ -290,7 +315,19 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
   const closeGraceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
   const unlockBackoffBaseMs = options.unlockBackoffBaseMs ?? 500;
-  const passphrase = new PassphraseHolder(options.idleWipeMs ?? DEFAULT_IDLE_WIPE_MS);
+  const idleWipeMs = options.idleWipeMs ?? DEFAULT_IDLE_WIPE_MS;
+  const linkUsedPage = options.page === 'app' ? APP_LINK_USED_PAGE : LINK_USED_PAGE;
+  /** The one read (`search`, `timeline`, `show`) that runs now. */
+  let activeRead: RunningChildHandle | undefined;
+  /**
+   * Grows on every lock, close and idle wipe, also when nothing was held. A request remembers it on arrival. If it grew
+   * meanwhile, the request must not answer with content, hold a passphrase or start an import.
+   */
+  let lockCount = 0;
+  const passphrase = new PassphraseHolder(idleWipeMs, () => {
+    lockCount++;
+    void activeRead?.cancel().catch(() => {});
+  });
   const children = new ChildRunner(options.cliEntry, env);
 
   const rawExplicit = options.vault ?? (env.BACKTHOUGHT_HOME ? env.BACKTHOUGHT_HOME : undefined);
@@ -378,6 +415,77 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   const isImportActive = (): boolean =>
     activeImport !== undefined
     && (activeImport.state === 'running' || activeImport.state === 'cancelling' || activeImport.state === 'finalizing');
+
+  /** The setup was finished once: the app may be the first page. `stepsUnlocked` alone is enough to open `/app`. */
+  const setupFinished = (derived: DerivedWizardState | undefined): boolean =>
+    derived?.stepsUnlocked === true && (derived.progress.completedStep >= 6 || derived.progress.step6Skipped === true);
+
+  /** `/` and `/app` depend on the state on disk, so they are chosen for each request. */
+  const pageFile = (path: string, file: string): string => {
+    if (path !== '/app' && !(path === '/' && options.page === 'app')) return file;
+    const derived = activeHome !== undefined ? deriveWizardState(activeHome) : undefined;
+    return (path === '/app' ? derived?.stepsUnlocked === true : setupFinished(derived)) ? 'app.html' : 'index.html';
+  };
+
+  /** Reads that wait for their turn, by page and command: a newer one takes the place of the waiting one. */
+  const waitingReads = new Map<string, () => void>();
+
+  /** Steps that the app page starts wait for a running read instead of answering "busy". */
+  const afterRead = async (): Promise<void> => {
+    while (activeRead !== undefined && !closing) await delayMs(READ_TURN_MS);
+  };
+
+  /** False, with the answer sent, if the vault was locked or the page went away since the request came. */
+  const stillWanted = (lockedAt: number, response: ServerResponse): boolean => {
+    if (lockCount === lockedAt && !closing && !response.destroyed) return true;
+    sendJson(response, 401, { ok: false, code: 'passphrase_required', error: 'Enter your passphrase to continue.' }); // both pages know it
+    return false;
+  };
+
+  /** One read, one child (B4). It waits while another keyed child runs; while an import runs it says so at once. */
+  const handleRead = async (
+    command: ReadCommand, page: string, payload: Record<string, unknown>, response: ServerResponse, lockedAt: number,
+  ) => {
+    const home = requireStepsUnlocked(response);
+    if (home === undefined) return;
+    const locked = () => sendJson(response, LOCKED.status, LOCKED.body);
+    if (!passphrase.has() || lockCount !== lockedAt) return locked();
+    passphrase.touch();
+    const request = readRequest(command, payload);
+    if (typeof request === 'string') return sendJson(response, 200, { ok: false, code: 'failed', error: request });
+
+    const turn = `${page} ${command}`;
+    let replaced = false;
+    const replace = () => { replaced = true; };
+    waitingReads.get(turn)?.();
+    waitingReads.set(turn, replace);
+    response.on('close', replace); // the page went away: do not start a child for it
+    while ((keyedRunning || verifyRunning) && !isImportActive() && !replaced && !closing && lockCount === lockedAt) {
+      await delayMs(READ_TURN_MS);
+    }
+    if (waitingReads.get(turn) === replace) waitingReads.delete(turn);
+    if (replaced || closing) return sendJson(response, 200, { ok: false, code: 'replaced' });
+    if (lockCount !== lockedAt) return locked();
+    if (isImportActive()) {
+      return sendJson(response, 200, { ok: false, code: 'importing',
+        error: 'An import is running. You can search and read again when it is finished.' });
+    }
+    const secret = passphrase.copy();
+    if (secret === undefined || activeHome !== home) return locked();
+    keyedRunning = true;
+    let answer;
+    try {
+      activeRead = children.start({ ...request, vault: home, secrets: [secret] });
+      answer = readAnswer(request, await activeRead.done);
+    } finally {
+      activeRead = undefined;
+      keyedRunning = false;
+      scheduleCloseIfOrphaned();
+    }
+    if (lockCount !== lockedAt) return locked();
+    if (answer === LOCKED) passphrase.wipe();
+    sendJson(response, answer.status, answer.body);
+  };
 
   const closeIfNoLivePage = () => {
     closeTimer = undefined;
@@ -618,7 +726,21 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
   };
 
-  const stepThreeInit = async (payload: Record<string, unknown>, response: ServerResponse) => {
+  /**
+   * After `init` or `rekey`: hold the new passphrase and recovery key for the next steps, and pick the groups to ask for.
+   * After a lock or a close meanwhile, hold neither. The page still gets the recovery key, because the vault has it
+   * already and nothing shows it again; the person then confirms with the whole key.
+   */
+  const holdNewKeys = (pass: string, recoveryKey: string, lockedAt: number): number[] => {
+    unlockFailures = 0;
+    if (lockCount !== lockedAt) return pickChallengeIndices();
+    const bytes = Buffer.alloc(Buffer.byteLength(pass, 'utf8'));
+    bytes.write(pass, 'utf8');
+    passphrase.set(bytes);
+    return setPendingRecovery(recoveryKey);
+  };
+
+  const stepThreeInit = async (payload: Record<string, unknown>, response: ServerResponse, lockedAt: number) => {
     passphrase.touch();
     if (activeHome === undefined) {
       sendJson(response, 200, { ok: false, error: 'Finish Step 2 (Location) first.' });
@@ -650,11 +772,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       const result = await children.run({ command: 'init', vault: targetHome, secrets: [pass] });
       const body = isPlainObject(result.json) ? result.json : undefined;
       if (result.code === 0 && body?.ok === true && typeof body.recoveryKey === 'string' && activeHome === targetHome) {
-        const passBuf = Buffer.alloc(Buffer.byteLength(pass, 'utf8'));
-        passBuf.write(pass, 'utf8');
-        passphrase.set(passBuf);
-        unlockFailures = 0;
-        const challengeIndices = setPendingRecovery(body.recoveryKey);
+        const challengeIndices = holdNewKeys(pass, body.recoveryKey, lockedAt);
         writeWizardProgress(targetHome, 2, false);
         sendJson(response, 200, {
           ok: true,
@@ -750,7 +868,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
   };
 
-  const stepThreeRekey = async (payload: Record<string, unknown>, response: ServerResponse) => {
+  const stepThreeRekey = async (payload: Record<string, unknown>, response: ServerResponse, lockedAt: number) => {
     passphrase.touch();
     if (activeHome === undefined) {
       sendJson(response, 200, { ok: false, error: 'Finish Step 2 (Location) first.' });
@@ -806,11 +924,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       });
       const body = isPlainObject(result.json) ? result.json : undefined;
       if (result.code === 0 && body?.ok === true && typeof body.recoveryKey === 'string' && activeHome === targetHome) {
-        const nextBuf = Buffer.alloc(Buffer.byteLength(newPass, 'utf8'));
-        nextBuf.write(newPass, 'utf8');
-        passphrase.set(nextBuf);
-        unlockFailures = 0;
-        const challengeIndices = setPendingRecovery(body.recoveryKey);
+        const challengeIndices = holdNewKeys(newPass, body.recoveryKey, lockedAt);
         if (!response.writableEnded) {
           sendJson(response, 200, {
             ok: true,
@@ -853,7 +967,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   };
 
   /** A-64 §1: Verify passphrase via read-only `profile list --json`, bound to `activeHome`. Never sets recoveryKeyConfirmed. */
-  const handleUnlock = async (payload: Record<string, unknown>, response: ServerResponse) => {
+  const handleUnlock = async (payload: Record<string, unknown>, response: ServerResponse, lockedAt: number) => {
     if (activeHome === undefined) {
       sendJson(response, 400, { ok: false, code: 'no_vault', error: 'Finish Step 2 (Location) first.' });
       return;
@@ -884,6 +998,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       const result = await children.run({ command: 'profile list', vault: targetHome, secrets: [pass] });
       const maskedProfiles = result.code === 0 ? projectMaskedProfiles(result.json) : undefined;
       if (result.code === 0 && maskedProfiles !== undefined && activeHome === targetHome) {
+        if (!stillWanted(lockedAt, response)) return; // locked while the passphrase was checked: do not hold it
         const passBuf = Buffer.alloc(Buffer.byteLength(pass, 'utf8'));
         passBuf.write(pass, 'utf8');
         passphrase.set(passBuf);
@@ -1162,7 +1277,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   };
 
   /** Step 5: list masked profiles and consent records (never --reveal; explicitly projects public fields). */
-  const stepFiveList = async (response: ServerResponse) => {
+  const stepFiveList = async (response: ServerResponse, lockedAt: number) => {
     const home = requireStepsUnlocked(response);
     if (home === undefined) return;
     passphrase.touch();
@@ -1180,12 +1295,14 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         sendJson(response, 200, { ok: false, error: profRes.errorLine ?? 'Could not list profiles.' });
         return;
       }
+      if (!stillWanted(lockedAt, response)) return;
       const passB = passphrase.copy();
       if (passB === undefined) {
         sendJson(response, 401, { ok: false, code: 'passphrase_required', error: 'Enter your passphrase to continue.' });
         return;
       }
       const consRes = await children.run({ command: 'consent list', vault: home, secrets: [passB] });
+      if (!stillWanted(lockedAt, response)) return;
       const consents = consRes.code === 0 ? projectMaskedConsents(consRes.json) : undefined;
       if (consents === undefined) {
         sendJson(response, 200, { ok: false, error: consRes.errorLine ?? 'Could not list consent records.' });
@@ -1523,12 +1640,12 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       request.resume();
       if (path === '/' && query.startsWith('token=')) {
         if (method !== 'GET') {
-          send(response, 403, 'text/html; charset=utf-8', LINK_USED_PAGE);
+          send(response, 403, 'text/html; charset=utf-8', linkUsedPage);
           return;
         }
         const offered = query.slice('token='.length);
         if (token === undefined || !/^[0-9a-f]{64}$/u.test(offered) || !sameSecret(offered, token)) {
-          send(response, 403, 'text/html; charset=utf-8', LINK_USED_PAGE);
+          send(response, 403, 'text/html; charset=utf-8', linkUsedPage);
           return;
         }
         token = undefined; // one use only
@@ -1556,10 +1673,10 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         return;
       }
       if (!authenticated(request)) {
-        send(response, 403, 'text/html; charset=utf-8', LINK_USED_PAGE);
+        send(response, 403, 'text/html; charset=utf-8', linkUsedPage);
         return;
       }
-      send(response, 200, entry.type, files.get(entry.file)!, PAGE_HEADERS);
+      send(response, 200, entry.type, files.get(pageFile(path, entry.file))!, PAGE_HEADERS);
       return;
     }
 
@@ -1586,6 +1703,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
 
+    const lockedAt = lockCount; // before the first wait
     let body: Buffer;
     try {
       body = await readBody(request);
@@ -1651,8 +1769,33 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       case '/api/state':
         sendJson(response, 200, buildPublicState());
         return;
+      case '/api/status':
+        // The app page's heartbeat: it learns here that the idle limit or another tab locked the vault.
+        // The lock screen can stop an import (A-71) with `importJob`, so it needs no passphrase and gets no import detail.
+        sendJson(response, 200, { ok: true, unlocked: passphrase.has(), importing: isImportActive(), idleMs: idleWipeMs,
+          importJob: activeImport?.state === 'running' ? activeImport.jobId : null });
+        return;
+      case '/api/active':
+        // The person scrolled, typed or clicked in the app page (at most once a minute): restart the idle limit.
+        passphrase.touch();
+        sendJson(response, 200, { ok: true, unlocked: passphrase.has() });
+        return;
+      case '/api/lock':
+        passphrase.wipe();
+        sendJson(response, 200, { ok: true });
+        return;
+      case '/api/search':
+        await handleRead('search', id, jsonPayload, response, lockedAt);
+        return;
+      case '/api/timeline':
+        await handleRead('timeline', id, jsonPayload, response, lockedAt);
+        return;
+      case '/api/show':
+        await handleRead('show', id, jsonPayload, response, lockedAt);
+        return;
       case '/api/unlock':
-        await handleUnlock(jsonPayload, response);
+        await afterRead();
+        if (stillWanted(lockedAt, response)) await handleUnlock(jsonPayload, response, lockedAt);
         return;
       case '/api/step/1':
         await stepOne(response);
@@ -1664,7 +1807,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         stepTwoSave(jsonPayload, response);
         return;
       case '/api/step/3/init':
-        await stepThreeInit(jsonPayload, response);
+        await stepThreeInit(jsonPayload, response, lockedAt);
         return;
       case '/api/step/3/confirm-groups':
         stepThreeConfirmGroups(jsonPayload, response);
@@ -1673,7 +1816,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         await stepThreeVerifyRecovery(jsonPayload, response);
         return;
       case '/api/step/3/rekey':
-        await stepThreeRekey(jsonPayload, response);
+        await stepThreeRekey(jsonPayload, response, lockedAt);
         return;
       case '/api/step/4/status':
         await stepFourStatus(response);
@@ -1691,7 +1834,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         stepFourSkip(response);
         return;
       case '/api/step/5/list':
-        await stepFiveList(response);
+        await afterRead();
+        if (stillWanted(lockedAt, response)) await stepFiveList(response, lockedAt);
         return;
       case '/api/step/5/profile':
         await stepFiveAddProfile(jsonPayload, response);
@@ -1706,7 +1850,9 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         stepSixCheckPath(jsonPayload, response);
         return;
       case '/api/import':
-        stepSixStartImport(jsonPayload, response);
+        await afterRead();
+        // Once started it goes on after a lock (A-71), but a lock or a closed page before that means: do not start.
+        if (stillWanted(lockedAt, response)) stepSixStartImport(jsonPayload, response);
         return;
       case '/api/import/cancel':
         stepSixCancelImport(jsonPayload, response);

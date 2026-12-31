@@ -107,6 +107,9 @@ small module with a synthetic fixture and a declared output shape.
   Results show the item's title, its own date, its source and its import date.
 - **Timeline and reading (Tier 0):** list items newest first by their own date, and read the text of
   one item. The app screen (D-28) uses these commands.
+- **App screen (Tier 0):** `backthought open` shows a local page to unlock the vault, search, scroll the
+  timeline, read one item and import. It locks itself after 15 minutes without use, and the server ends
+  when the page is closed. An import that is running may finish first.
 - **Semantic search (Tier 1+):** optional embeddings, computed on demand by a process that
   exits when idle.
 - **Ask (Tier 1+, later phase):** a local model answers from retrieved records and must
