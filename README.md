@@ -1,6 +1,6 @@
 # BackThought
 
-> Status: **v0.2.0** in preparation; the latest public release is **v0.1.1** (`Dysfunction-Junction/backthought`). Formerly working name "Foundry" (`D-26`).
+> Status: the latest public release is **v0.2.0** (`Dysfunction-Junction/backthought`). Formerly working name "Foundry" (`D-26`).
 
 BackThought is an offline personal databank that runs on a computer you own. You point it at
 your data exports (starting with Google Takeout), it encrypts everything into an append-only,
