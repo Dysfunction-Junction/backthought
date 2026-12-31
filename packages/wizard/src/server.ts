@@ -33,7 +33,7 @@ import {
   STEP4_FAT32_REFUSAL, STEP4_MODE_A_LABEL, STEP4_SAME_DISK_WARNING, STEP4_SKIP_WARNING,
   STEP4_UNKNOWN_DISK_WARNING, STEP6_STALE_COPY_WARNING,
 } from './copy-text.ts';
-import { checkImportPath, validateRawImportPath } from './import-path.ts';
+import { checkImportPath, inspectNoSymlinkPath, validateRawImportPath } from './import-path.ts';
 import { checkOtherVault, overlaps, samePlace } from './other-vault.ts';
 import { DEFAULT_IDLE_WIPE_MS, PassphraseHolder } from './passphrase.ts';
 import {
@@ -701,6 +701,13 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       sendJson(response, 200, { ok: false, error: 'A new vault cannot be inside your first vault, or around it. Choose another folder.' });
       return;
     }
+    if (earlierHome !== undefined && !back) {
+      const found = inspectNoSymlinkPath(normalized, process.platform); // a link could lead into the first vault
+      if (!found.ok && found.reason === 'symlink') {
+        sendJson(response, 200, { ok: false, error: 'This path goes through a link. Enter the real path of the folder.' });
+        return;
+      }
+    }
     const provider = detectCloudSync(normalized, env);
     if (provider !== null && payload.acknowledgeCloudSync !== true) {
       sendJson(response, 200, {
@@ -749,8 +756,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         earlierHome = undefined;
       }
       if (activeHome !== normalized) {
-        passphrase.wipe();
-        unlockFailures = 0;
+        passphrase.wipe(); // `unlockFailures` stays (see `useVault`)
         rekeyOutcomeUnknown = false;
       }
       activeHome = normalized;

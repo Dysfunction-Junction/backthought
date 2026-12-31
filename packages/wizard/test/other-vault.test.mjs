@@ -167,6 +167,8 @@ it('while another vault is unfinished, the first one stays protected, also in st
   mkdirSync(join(first, 'vault'), { recursive: true });
   writeFileSync(join(first, 'vault', 'VAULT.json'), '{}');
   writeHomePointer(first, env);
+  const link = join(dir, 'link');
+  symlinkSync(first, link, 'junction');
   const saved = () => { const { ino, mtimeMs } = statSync(pointerPath(env), { bigint: false }); return [ino, mtimeMs]; };
   const app = await open(t, { env, cliEntry: FAKE_CLI });
   const other = join(dir, 'other');
@@ -177,6 +179,7 @@ it('while another vault is unfinished, the first one stays protected, also in st
     assert.match((await app.use('new', path, yes)).error, /inside the vault|around it/u, path);
     assert.match((await app.post('/api/step/2', { path, ...yes })).error, /inside your first vault/u, path);
   }
+  assert.match((await app.post('/api/step/2', { path: join(link, 'sub'), ...yes })).error, /through a link/u);
   assert.equal(existsSync(join(first, 'sub')), false);
   assert.deepEqual(everyFile(first), before);
   assert.equal((await app.post('/api/state')).home, other);
@@ -228,9 +231,16 @@ it('a change to another vault and back does not end the waiting time after a wro
   assert.equal((await app.post('/api/unlock', { passphrase: OTHER_PASS })).code, 'wrong_passphrase');
   assert.equal((await app.use('open', other, yes)).ok, true);
   assert.equal((await app.use('open', first, yes)).ok, true);
-  const start = performance.now();
-  assert.equal((await app.post('/api/unlock', { passphrase: PASS })).ok, true);
-  assert.ok(performance.now() - start >= 3900);
+  const waits = async () => {
+    const start = performance.now();
+    const { ok, code } = await app.post('/api/unlock', { passphrase: OTHER_PASS });
+    assert.deepEqual([ok, code], [false, 'wrong_passphrase']);
+    return performance.now() - start >= 3900;
+  };
+  assert.equal(await waits(), true);
+  // Step 2 of the setup can change the vault too.
+  for (const path of [other, first]) assert.equal((await app.post('/api/step/2', { path, ...yes })).ok, true);
+  assert.equal(await waits(), true, 'step 2');
 });
 
 it('asks before a folder that a cloud program copies, and refuses while BackThought was started for one folder', async t => {

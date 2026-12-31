@@ -166,7 +166,7 @@ try {
     results.push(checkMeasurement('show', credential, dense));
   }
 
-  // 3c. A records file of about 100 MiB (A-72): lines up to the 8 MiB limit, in the forms that cost the most to check and
+  // 3c. A records file of about 80 MB (A-72): lines up to the 8 MiB limit, in the forms that cost the most to check and
   // to read, short lines, bad lines and a line over the limit. Its own home, and both ways to unlock.
   const line = (id, fields, unknown = '') => `{${unknown}${JSON.stringify({ v: 1, id, title: `TEST ONLY ${id}`, time: '2024-03-10', ...fields }).slice(1)}`;
   const longLines = [
