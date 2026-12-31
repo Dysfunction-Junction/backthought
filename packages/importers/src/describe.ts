@@ -43,7 +43,24 @@ export interface ItemDescription {
   /** `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SSZ`. */
   date?: string;
   fields?: readonly (readonly [name: string, value: string])[];
-  body: string;
+  /** The text, whole or in pieces that are read only as far as `MAX_BODY_CHARS`. */
+  body: string | Iterable<string>;
+}
+
+/** = the longest text that the index keeps and the reader shows (`MAX_TEXT_BYTES` of the command line, in bytes). */
+const MAX_BODY_CHARS = 1024 * 1024;
+
+/** Clean text of all pieces, or of the first ones when they are longer than anyone will see. Cleaning costs several copies. */
+function bodyOf(pieces: Iterable<string>): string {
+  let text = '';
+  let blank = true;
+  for (const piece of pieces) {
+    const clean = bodyText(piece);
+    text += clean;
+    blank &&= clean.trim() === '';
+    if (!blank && text.length > MAX_BODY_CHARS) break;
+  }
+  return text;
 }
 
 export function describeText(item: ItemDescription): string {
@@ -53,6 +70,6 @@ export function describeText(item: ItemDescription): string {
     const line = oneLineField(value);
     if (line) head.push(`${name}: ${line}`);
   }
-  const body = bodyText(item.body);
+  const body = bodyOf(typeof item.body === 'string' ? [item.body] : item.body);
   return body.trim() ? `${head.join('\n')}\n\n${body}` : head.join('\n');
 }

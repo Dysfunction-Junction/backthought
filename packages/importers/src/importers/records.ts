@@ -13,7 +13,7 @@ import { Buffer, isUtf8 } from 'node:buffer';
 import type { ArchiveEntry, Importer, ItemErrorCode, RawItem, SplitOptions } from '../types.js';
 import { DEFAULT_MAX_ITEM_BYTES, normalizeTimestamp } from '../defaults.js';
 import { dayTimestamp, describeText } from '../describe.js';
-import { arrayElements, objectFields, parseSpan, stringOf } from '../json-scan.js';
+import { arrayElements, objectFields, parseSpan, stringOf, stringPieces } from '../json-scan.js';
 import type { JsonSpan } from '../json-scan.js';
 import { ownedCopyStream } from './calendar.js';
 import { ItemSkipError } from './errors.js';
@@ -99,20 +99,37 @@ export function formatRecord(line: Buffer): string {
     title: record.title,
     ...(record.time !== undefined ? { date: record.time } : {}),
     fields: [['People', record.people.join(', ')], ['Origin', record.origin ?? '']],
-    body: stringOf(line, record.text)!,
+    body: stringPieces(line, record.text, 64 * 1024),
   });
 }
 
-/** One line of the entry: its bytes without the line end, or undefined when it is longer than `limit`. */
+/**
+ * One line of the entry: its bytes without the line end, or undefined when it is longer than `limit`.
+ *
+ * The start of a line that goes on in the next chunk waits in ONE buffer, which is used again for the next line. As a
+ * list of small pieces, long lines left so many holes in the memory on Linux that the peak differed by 50 MiB.
+ */
 async function* lines(entry: ArchiveEntry, limit: number): AsyncGenerator<{ line?: Buffer; bytes: number }> {
-  let parts: Buffer[] = [];
-  let size = 0;
+  let kept = Buffer.alloc(0);
+  let size = 0; // of the line so far, also when it is too long to keep
+  const keep = (part: Buffer): void => {
+    const end = size + part.length;
+    if (end <= limit) {
+      if (end > kept.length) {
+        const larger = Buffer.alloc(Math.min(Math.max(end, kept.length * 2), limit));
+        kept.copy(larger, 0, 0, size);
+        kept.fill(0);
+        kept = larger;
+      }
+      part.copy(kept, size);
+    }
+    size = end;
+  };
   const take = (last: Buffer): { line?: Buffer; bytes: number } => {
     const bytes = size + last.length;
     // The chunks belong to the archive. The line is always a copy that the item owns (A-49).
-    const line = bytes > limit ? undefined : Buffer.concat([...parts, last], bytes);
-    for (const part of parts) part.fill(0);
-    parts = [];
+    const line = bytes > limit ? undefined : Buffer.concat([kept.subarray(0, size), last], bytes);
+    kept.fill(0, 0, Math.min(size, kept.length));
     size = 0;
     return { ...(line !== undefined ? { line } : {}), bytes };
   };
@@ -124,20 +141,11 @@ async function* lines(entry: ArchiveEntry, limit: number): AsyncGenerator<{ line
         yield take(chunk.subarray(start, end));
         start = end + 1;
       }
-      const rest = chunk.length - start;
-      if (rest > 0) {
-        if (size + rest <= limit) {
-          parts.push(Buffer.from(chunk.subarray(start)));
-        } else {
-          for (const part of parts) part.fill(0); // too long: only count the rest of it
-          parts = [];
-        }
-        size += rest;
-      }
+      if (start < chunk.length) keep(chunk.subarray(start));
     }
     if (size > 0) yield take(Buffer.alloc(0)); // the last line may have no line end
   } finally {
-    for (const part of parts) part.fill(0); // the file failed, or the reader stopped
+    kept.fill(0); // the file failed, or the reader stopped
   }
 }
 

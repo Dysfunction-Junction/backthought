@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { IMPORT_SOURCES } from 'importers';
 import { writeZipArchive } from 'importers/fixtures';
-import { readHomePointer, startWizard, writeHomePointer } from '../../dist/index.js';
+import { DEFAULT_CLOSE_GRACE_MS, readHomePointer, startWizard, writeHomePointer } from '../../dist/index.js';
 import { DEMO_PASSPHRASE, makeDemoVault } from '../../../cli/test/fixtures/demo-vault.mjs';
 import { makeWritableTree } from '../../../cli/test/helpers.mjs';
 import { openBrowser, sleep, until } from './browser.mjs';
@@ -590,7 +590,8 @@ test('import status: a failed answer right after Start does not leave the page o
 });
 
 test('setup, step 6: the same sources, and a failed status answer does not stop the questions', async t => {
-  const { page, release, server } = await unlocked(t, { hold: true });
+  // Between two pages none is open. On a slow computer 300 ms are too short for that, so: the time of the real app.
+  const { page, release, server } = await unlocked(t, { hold: true, closeGraceMs: DEFAULT_CLOSE_GRACE_MS });
   await page.js("location.assign('/setup')");
   await page.until("document.querySelectorAll('#import-source option').length > 1", 'the sources');
   await page.js("document.getElementById('unlock-pass').focus()");
@@ -697,7 +698,7 @@ test('lock screen: a new vault beside the first one, and back again', async t =>
   const first = join(dir, 'pointer-first');
   cpSync(join(dir, 'vault'), first, { recursive: true });
   writeHomePointer(first, env); // the temporary user folder of this test
-  const { page } = await start(t, { vault: undefined });
+  const { page } = await start(t, { vault: undefined, closeGraceMs: DEFAULT_CLOSE_GRACE_MS }); // it goes to another page
   await page.click('#other-vault summary');
   await page.until("document.getElementById('other-current').textContent !== ''", 'the folder now');
   assert.ok((await page.text('#other-current')).includes(first));

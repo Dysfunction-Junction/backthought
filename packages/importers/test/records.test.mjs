@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
 import { DEFAULT_IMPORTERS, DESCRIBED_TYPES, MAX_RECORD_LINE_BYTES, RECORD_CATEGORIES, RECORD_MIME, recordsImporter } from '../dist/index.js';
-import { arrayElements, objectFields, parseSpan, stringOf } from '../dist/json-scan.js';
+import { arrayElements, objectFields, parseSpan, stringOf, stringPieces } from '../dist/json-scan.js';
 
 const entry = (data, chunk = 64 * 1024, path = 'backthought-records/v1/notes/a.jsonl') => ({
   path, size: data.length, compressedSize: data.length,
@@ -150,19 +150,48 @@ test('the text: header lines are one line without control characters, so a value
   assert.equal(textOf(record({ title: '\ud83d', text: 'x' })), 'Title: \ufffd\n\nx', 'half a character');
 });
 
+test('a long text is read in pieces, and nothing of it changes', () => {
+  // Raw JSON: characters of 1 to 4 bytes, pairs and halves of pairs, line ends in every form, and escaped quotes.
+  const parts = ['a', '\u00e9', '\u4e16', '\u{1f600}', '\\ud83d\\ude00', '\\uD83D', '\\udE00', '\\r\\n', '\\u000d\\u000A', '\\r', '\\n', '\\\\', '\\"', '\\u0041', '\\u202e', '\\t', ' '];
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  for (let round = 0; round < 300; round++) {
+    const raw = Array.from({ length: 1 + (next() >> 8) % 40 }, () => parts[(next() >> 8) % parts.length]).join('');
+    const bytes = Buffer.from(`"${raw}"`);
+    const span = { start: 0, end: bytes.length };
+    for (const size of [1, 2, 7, 64]) {
+      const pieces = [...stringPieces(bytes, span, size)];
+      assert.equal(pieces.join(''), stringOf(bytes, span), raw);
+      for (const [i, piece] of pieces.entries()) assert.ok(!(piece.endsWith('\r') && pieces[i + 1]?.startsWith('\n')), raw);
+    }
+  }
+  const text = 'A line \u4e16\r\nand\u202e more \u{1f600} '.repeat(200_000);
+  const shown = textOf(record({ text }));
+  const whole = text.replaceAll('\r\n', '\n').replaceAll('\u202e', '');
+  assert.ok(shown.length > 1024 * 1024 && shown.length < 1.2 * 1024 * 1024, 'no more than anyone will see');
+  assert.equal(shown.slice('Title: A note\n\n'.length), whole.slice(0, shown.length - 'Title: A note\n\n'.length));
+  assert.ok(textOf(record({ text: `${' '.repeat(3_000_000)}end` })).endsWith(' end'), 'a long blank start');
+});
+
 test('the kept pieces of a line are wiped when the file fails', async t => {
   const copies = [];
   const from = Buffer.from;
   t.after(() => { Buffer.from = from; });
+  const alloc = Buffer.alloc;
+  t.after(() => { Buffer.alloc = alloc; });
   const failing = { ...entry(Buffer.alloc(0)), open: () => Readable.from((function* parts() {
     yield from.call(Buffer, '{"v":1,"id":"n:1","text":"velmoquist');
-    Buffer.from = (...args) => { const copy = from.apply(Buffer, args); copies.push(copy); return copy; };
+    for (const name of ['from', 'alloc']) {
+      const make = Buffer[name];
+      Buffer[name] = (...args) => { const copy = make.apply(Buffer, args); copies.push(copy); return copy; };
+    }
     yield from.call(Buffer, ' velmoquist');
     yield from.call(Buffer, ' velmoquist');
     throw new Error('TEST ONLY damaged');
   })()) };
   await assert.rejects(async () => { for await (const _item of recordsImporter('notes').split(failing)); }, /TEST ONLY damaged/u);
   Buffer.from = from;
+  Buffer.alloc = alloc;
   assert.ok(copies.length > 0, 'the test saw the copies');
   for (const copy of copies) assert.ok(copy.every(byte => byte === 0));
 });

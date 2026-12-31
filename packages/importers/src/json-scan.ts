@@ -195,6 +195,29 @@ export function stringOf(bytes: Buffer, span: JsonSpan | undefined): string | un
   return (parseSpan(bytes, span) as string).toWellFormed();
 }
 
+const LINE_FEED = /^\\(?:n|u000a)/iu;
+const LOW_SURROGATE = /^\\ud[c-f]/iu;
+
+/**
+ * The string in a span, in pieces of about `size` bytes, so that nobody has to hold a long text as a whole. Joined, they
+ * are `stringOf`. A piece never ends inside a character or an escape, inside a pair of `\\u` escapes, or between CR and LF.
+ */
+export function* stringPieces(bytes: Buffer, span: JsonSpan, size: number): Generator<string> {
+  const end = span.end - 1; // the quotes stay out
+  let start = span.start + 1;
+  let at = start;
+  while (start < end) {
+    for (; at < end; at += bytes[at] !== BACKSLASH ? 1 : bytes[at + 1] === 0x75 ? 6 : 2) {
+      if (at - start < size || (bytes[at]! & 0xc0) === 0x80) continue;
+      if (bytes[at] !== BACKSLASH) break;
+      const escape = bytes.toString('latin1', at, at + 6);
+      if (!LINE_FEED.test(escape) && !LOW_SURROGATE.test(escape)) break;
+    }
+    yield (JSON.parse(`"${bytes.toString('utf8', start, at)}"`) as string).toWellFormed();
+    start = at;
+  }
+}
+
 /** True when the bytes are exactly one JSON value, with white space around it allowed. */
 export function isJsonValue(bytes: Buffer): boolean {
   try {
