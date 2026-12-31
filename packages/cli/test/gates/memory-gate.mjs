@@ -204,7 +204,7 @@ try {
     results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
   }
 
-  // 3d. A web history of about 45 MiB and a chat of about 20 MiB (A-77), with the entries that cost the most: single
+  // 3d. A web history of about 45 MiB and a chat of about 65 MiB (A-77), with the entries that cost the most: single
   // entries near the 4 MiB limit on eight open days at once, one over the limit, and a million tiny ones.
   const at = i => Date.UTC(2024, 11, 30) - i * 400_000;
   const dated = Array.from({ length: SMOKE ? 3_000 : 100_000 }, (_, i) => JSON.stringify({
@@ -217,7 +217,7 @@ try {
   const chat = file => ({
     participants: [{ name: 'Nora Fieldling' }, { name: 'Ola Example' }], title: 'TEST ONLY chat', thread_path: 'inbox/test_1',
     messages: Array.from({ length: SMOKE ? 500 : 10_000 }, (_, i) => ({
-      sender_name: 'Nora Fieldling', timestamp_ms: at((file * 10_000 + i) * 4), content: `velmoquist \u00c3\u00a9 ${'word '.repeat(i % 60)}`, reactions: [{ reaction: '\u00f0', actor: 'Ola Example' }] })),
+      sender_name: 'Nora Fieldling', timestamp_ms: at((file * 10_000 + i) * 4), content: `velmoquist \u00c3\u00a9 ${'word '.repeat(i < 2 ? 700_000 : i % 60)}`, reactions: [{ reaction: '\u00f0', actor: 'Ola Example' }] })),
   });
   const listsArchive = join(root, 'lists.zip');
   await writeZipArchive(listsArchive, [
