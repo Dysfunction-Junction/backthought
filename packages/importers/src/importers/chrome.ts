@@ -5,7 +5,7 @@
  */
 import type { Buffer } from 'node:buffer';
 import type { ArchiveEntry, Importer, RawItem, SplitOptions } from '../types.js';
-import { dayTimestamp, describeText, oneLineField } from '../describe.js';
+import { cutLine, dayTimestamp, describeText } from '../describe.js';
 import { dayInWords, instantOf, joinElements } from '../json-list.js';
 import { arrayElements, JsonScanError, numberOf, objectFields, stringOf } from '../json-scan.js';
 import type { JsonSpan } from '../json-scan.js';
@@ -15,6 +15,7 @@ export const CHROME_SOURCE_ID = 'google-takeout/chrome';
 export const CHROME_HISTORY_MIME = 'application/vnd.backthought.chrome-history+json';
 const LIST = 'Browser History';
 const MAX_URL_CHARS = 500;
+const MAX_TITLE_CHARS = 2_000;
 
 /** One visit. Every field can be missing: other versions of the export can differ. */
 function readVisit(element: Buffer): { time?: string; title: string; url: string } {
@@ -40,10 +41,8 @@ export function formatChromeHistory(bytes: Buffer): string {
     title: day === undefined ? 'Web history without a date' : `Web history, ${dayInWords(day)}`,
     ...(day !== undefined ? { date: day } : {}),
     fields: times.length === 0 ? [] : [['Times', `${times[0]!.slice(11, 16)} to ${times.at(-1)!.slice(11, 16)} (UTC)`]],
-    body: visits.map(({ time, title, url }) => {
-      const address = url.length > MAX_URL_CHARS ? `${url.slice(0, MAX_URL_CHARS).toWellFormed()}...` : url;
-      return [time?.slice(11, 16), oneLineField(title), oneLineField(address)].filter(Boolean).join(' ');
-    }).join('\n'),
+    body: visits.map(({ time, title, url }) => (
+      [time?.slice(11, 16), cutLine(title, MAX_TITLE_CHARS), cutLine(url, MAX_URL_CHARS)].filter(Boolean).join(' '))).join('\n'),
   });
 }
 

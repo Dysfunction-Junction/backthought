@@ -10,7 +10,7 @@
 import { Buffer } from 'node:buffer';
 import { Readable } from 'node:stream';
 import type { Archive, ArchiveEntry, Importer, RawItem, SplitOptions } from '../types.js';
-import { describeText, oneLineField } from '../describe.js';
+import { cutLine, describeText } from '../describe.js';
 import { dayInWords, instantOf, joinElements, readJsonList } from '../json-list.js';
 import { arrayElements, JsonScanError, numberOf, objectFields, parseSpan, stringOf } from '../json-scan.js';
 import type { JsonSpan } from '../json-scan.js';
@@ -69,6 +69,7 @@ export function repairText(text: string): string {
 
 const textOf = (bytes: Buffer, span: JsonSpan | undefined): string => repairText(stringOf(bytes, span) ?? '');
 const MEDIA = { photos: 'photo', videos: 'video', audio_files: 'audio', gifs: 'GIF', files: 'file', sticker: 'sticker' } as const;
+const MAX_NAME_CHARS = 1_000;
 const MEDIA_NAMES = Object.keys(MEDIA) as (keyof typeof MEDIA)[];
 const MESSAGE_FIELDS = ['sender_name', 'timestamp_ms', 'content', 'share', 'call_duration', 'is_unsent', ...MEDIA_NAMES] as const;
 
@@ -105,7 +106,7 @@ function readMessage(element: Buffer): { time?: string; sender: string; text: st
   const seconds = numberOf(element, spans.call_duration);
   if (seconds !== undefined) parts.push(`[call, ${seconds} s]`);
   if (spans.is_unsent !== undefined && parseSpan(element, spans.is_unsent) === true) parts.push('[message was taken back]');
-  return { ...(time !== undefined ? { time } : {}), sender: oneLineField(textOf(element, spans.sender_name)), text: parts.filter(Boolean).join(' ') };
+  return { ...(time !== undefined ? { time } : {}), sender: cutLine(textOf(element, spans.sender_name), MAX_NAME_CHARS), text: parts.filter(Boolean).join(' ') };
 }
 
 const MAX_PEOPLE_SHOWN = 50;
@@ -119,14 +120,14 @@ export function formatFacebookMessages(bytes: Buffer): string {
   for (const span of (spans.participants && arrayElements(bytes, spans.participants)) ?? []) {
     if (bytes[span.start] !== 0x7b) continue;
     const person = bytes.subarray(span.start, span.end);
-    people.add(oneLineField(textOf(person, objectFields(person, ['name']).name)));
+    people.add(cutLine(textOf(person, objectFields(person, ['name']).name), MAX_NAME_CHARS));
   }
   for (const { sender } of messages) people.add(sender);
   people.delete('');
   const names = [...people].slice(0, MAX_PEOPLE_SHOWN).join(', ');
   const time = messages.find(message => message.time !== undefined)?.time;
   // A title of the chat can be missing. 200 characters keep the date line inside the first piece of the index.
-  const chat = (oneLineField(textOf(bytes, spans.title)) || names || 'Facebook chat').slice(0, 200).toWellFormed();
+  const chat = (cutLine(textOf(bytes, spans.title), MAX_NAME_CHARS) || names || 'Facebook chat').slice(0, 200).toWellFormed();
   return describeText({
     title: `${chat}, ${time === undefined ? 'no date' : dayInWords(time.slice(0, 7))}`,
     ...(time !== undefined ? { date: time } : {}),

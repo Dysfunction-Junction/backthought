@@ -206,7 +206,7 @@ export interface ElementGroup {
 /** Well inside what the search text keeps of one item (1,024 pieces of 800 characters). */
 export const MAX_GROUP_BYTES = 384 * 1024;
 /** Tiny entries cost much more memory than their bytes. */
-export const MAX_GROUP_ELEMENTS = 10_000;
+export const MAX_GROUP_ELEMENTS = 5_000;
 const MAX_OPEN_GROUPS = 8;
 
 /**

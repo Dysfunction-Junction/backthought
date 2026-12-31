@@ -207,13 +207,13 @@ try {
   // 3d. A web history of about 45 MiB and a chat of about 20 MiB (A-77), with the entries that cost the most: single
   // entries near the 4 MiB limit on eight open days at once, one over the limit, and a million tiny ones.
   const at = i => Date.UTC(2024, 11, 30) - i * 400_000;
-  const visits = Array.from({ length: SMOKE ? 3_000 : 100_000 }, (_, i) => JSON.stringify({
+  const dated = Array.from({ length: SMOKE ? 3_000 : 100_000 }, (_, i) => JSON.stringify({
     favicon_url: 'https://example.org/favicon.ico', page_transition_qualifier: 'CLIENT_REDIRECT', title: `TEST ONLY velmoquist page ${i} \u00e9\u4e16`,
     url: `https://example.org/${i}?q=${'x'.repeat(i % 200)}`, time_usec: at(i) * 1000, client_id: 'c2ludGhldGlj' }));
   for (let day = 1; day <= 8; day++) {
-    visits.push(JSON.stringify({ title: `TEST ONLY large ${day} ${'velmoquist '.repeat(370_000)}`, time_usec: Date.UTC(2010, 0, day) * 1000 }));
+    dated.push(JSON.stringify({ title: `TEST ONLY large ${day} ${'velmoquist '.repeat(370_000)}`, time_usec: Date.UTC(2010, 0, day) * 1000 }));
   }
-  visits.push(JSON.stringify({ title: 'x'.repeat(5 * 1024 * 1024) }), ...Array(SMOKE ? 20_000 : 1_000_000).fill('1'));
+  const visits = [...dated, JSON.stringify({ title: 'x'.repeat(5 * 1024 * 1024) }), ...Array(SMOKE ? 20_000 : 1_000_000).fill('1')];
   const chat = file => ({
     participants: [{ name: 'Nora Fieldling' }, { name: 'Ola Example' }], title: 'TEST ONLY chat', thread_path: 'inbox/test_1',
     messages: Array.from({ length: SMOKE ? 500 : 10_000 }, (_, i) => ({

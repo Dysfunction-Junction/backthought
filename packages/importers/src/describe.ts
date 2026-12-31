@@ -22,6 +22,11 @@ export function oneLineField(value: string): string {
   return value.replace(CONTROL, ' ').replace(/\s+/gu, ' ').trim();
 }
 
+/** The same for a value without a limit of its own. It is cut first: cleaning 4 MiB of words takes more than 100 MiB. */
+export function cutLine(value: string, limit: number): string {
+  return oneLineField(value.length > limit ? `${value.slice(0, limit).toWellFormed()}...` : value);
+}
+
 export function bodyText(value: string): string {
   return value.replace(/\r\n?/gu, '\n').replace(CONTROL_NOT_LINES, '');
 }
