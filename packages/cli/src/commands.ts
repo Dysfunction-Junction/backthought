@@ -836,27 +836,32 @@ function resultLine(r: Awaited<ReturnType<typeof listed>> & { snippet: string })
 
 async function search(ctx: Context): Promise<void> {
   const query = ctx.request.query ?? '';
-  const hits = await readIndex(ctx, (index, options) => index.searchIndex(options, query, ctx.request.filters));
+  const { hits, hidden } = await readIndex(ctx, (index, options) => index.searchIndexShown(options, query, ctx.request.filters));
   const { shownText } = await import('./derive.ts');
   const results = [];
   for (const hit of hits) results.push({ ...await listed(hit), snippet: oneLine(shownText(hit.mime, hit.snippet)), score: hit.score });
-  if (ctx.request.json) ctx.out({ results });
-  else ctx.out(results.map(resultLine).join('') || 'No results.\n');
+  if (ctx.request.json) ctx.out({ results, ...hiddenField(ctx, hidden) });
+  else ctx.out((results.map(resultLine).join('') || 'No results.\n') + (hidden ? HIDDEN_LINE : ''));
 }
+
+/** A-76: only `--hide-sensitive` adds this field. */
+const hiddenField = (ctx: Context, hidden: boolean) => (ctx.request.filters.hideSensitive ? { hidden } : {});
+const HIDDEN_LINE = 'Some sensitive items are hidden.\n';
 
 const TIMELINE_SNIPPET_CHARS = 200;
 
 async function timeline(ctx: Context): Promise<void> {
   const { before, undated, filters } = ctx.request;
-  const page = await readIndex(ctx, (index, options) => index.timelineIndex(options, { ...filters, before, undated }));
+  const page = await readIndex(ctx, (index, options) => index.timelineIndexShown(options, { ...filters, before, undated }));
   const { timelineText } = await import('./derive.ts');
   const items = [];
   for (const item of page.items) {
     items.push({ ...await listed(item), snippet: oneLine(timelineText(item.mime, item.head), TIMELINE_SNIPPET_CHARS) });
   }
   const next = page.next === null ? null : formatCursor(page.next);
-  if (ctx.request.json) ctx.out({ items, next });
-  else ctx.out((items.map(resultLine).join('') || 'No items.\n') + (next === null ? '' : `More items: add --before ${next}\n`));
+  if (ctx.request.json) ctx.out({ items, next, ...hiddenField(ctx, page.hidden) });
+  else ctx.out((items.map(resultLine).join('') || 'No items.\n') + (next === null ? '' : `More items: add --before ${next}\n`)
+    + (page.hidden ? HIDDEN_LINE : ''));
 }
 
 async function show(ctx: Context): Promise<void> {

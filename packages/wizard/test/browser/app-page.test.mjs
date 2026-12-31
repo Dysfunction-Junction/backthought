@@ -8,6 +8,7 @@ import process from 'node:process';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { IMPORT_SOURCES } from 'importers';
+import { writeZipArchive } from 'importers/fixtures';
 import { readHomePointer, startWizard, writeHomePointer } from '../../dist/index.js';
 import { DEMO_PASSPHRASE, makeDemoVault } from '../../../cli/test/fixtures/demo-vault.mjs';
 import { makeWritableTree } from '../../../cli/test/helpers.mjs';
@@ -204,7 +205,7 @@ test('keyboard: Tab goes through the three columns in order, Enter opens, Escape
   await page.search('bread');
   await page.js("document.querySelector('[data-go=search]').focus()");
   const order = ['Search'];
-  for (let i = 0; i < 23; i++) {
+  for (let i = 0; i < 24; i++) {
     await page.tab();
     order.push(await page.js(() => {
       const node = document.activeElement;
@@ -213,7 +214,7 @@ test('keyboard: Tab goes through the three columns in order, Enter opens, Escape
     }));
   }
   assert.deepEqual(order, ['Search', 'Timeline', 'Import', 'Everything', 'Mail', 'Calendar', 'Contacts', 'Messages',
-    'Calls', 'Notes', 'Browsing', 'Documents', 'Other', 'Lock now', 'Search what you imported', 'Search', 'Dates', 'Best match', 'Newest first', 'entry', 'entry', 'entry', 'reader', order.at(-1)]);
+    'Calls', 'Notes', 'Browsing', 'Documents', 'Other', 'Hide sensitive records', 'Lock now', 'Search what you imported', 'Search', 'Dates', 'Best match', 'Newest first', 'entry', 'entry', 'entry', 'reader', order.at(-1)]);
   await page.openItem('That bread recipe');
   assert.equal(await page.js('document.activeElement.textContent'), 'That bread recipe');
   await page.escape();
@@ -639,6 +640,45 @@ test('import: the source is chosen by hand, shows its steps, and goes to the com
   assert.equal(await page.shows('#import-see'), false);
   await page.click('#lock');
   assert.equal(await page.js("document.getElementById('import-source').value + document.getElementById('import-steps').textContent"), '');
+  assertQuiet(page);
+});
+
+test('sensitive records are hidden until the person shows them, and hidden again after a lock', async t => {
+  const { page } = await unlocked(t);
+  const zip = join(dir, 'levels.zip');
+  await writeZipArchive(zip, [{ path: 'backthought-records/v1/notes/a.jsonl', data: Buffer.from(['personal', 'secret', 'child', 'clinical'].map(sensitivity =>
+    JSON.stringify({ v: 1, id: sensitivity, title: `Note ${sensitivity}`, time: '2025-02-03', text: 'velmoridge', sensitivity })).join('\n')) }]);
+  await page.go('import');
+  await page.source('backthought-records');
+  await page.js("document.getElementById('import-path').focus()");
+  await page.type(zip);
+  await page.click('#import-start');
+  await page.until("document.getElementById('import-state').textContent === 'Import finished'", 'the import');
+  const hidden = async () => [await page.js("document.getElementById('hide-sensitive').getAttribute('aria-checked')"), await page.titles()];
+  const all = ['Note child', 'Note clinical', 'Note personal', 'Note secret'];
+  await page.go('search');
+  await page.search('velmoridge');
+  assert.deepEqual(await hidden(), ['true', ['Note personal']]);
+  assert.equal(await page.text('#search-hidden'), 'Some sensitive records are hidden.');
+  await page.go('timeline');
+  await page.only('Notes');
+  assert.deepEqual(await hidden(), ['true', ['Note personal']]);
+  assert.equal(await page.shows('#timeline-hidden'), true);
+  await page.click('#hide-sensitive');
+  await sleep(50);
+  await page.until("!document.querySelector('.list:not([hidden]) .busy')", 'the timeline');
+  assert.deepEqual((await page.titles()).sort(), all);
+  assert.equal(await page.shows('#timeline-hidden'), false);
+  await page.go('search');
+  await page.searched();
+  assert.deepEqual((await page.titles()).sort(), all);
+  assert.equal(await page.shows('#search-hidden'), false);
+  await page.click('#lock');
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.search('velmoridge');
+  assert.deepEqual(await hidden(), ['true', ['Note personal']]);
+  await page.search('kitchen');
+  assert.equal(await page.shows('#search-hidden'), false, 'nothing hidden for these words');
   assertQuiet(page);
 });
 

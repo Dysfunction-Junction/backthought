@@ -119,3 +119,13 @@ it('A-72: one filter can stand for several sources, and the newer types show the
   const body = readAnswer({ command: 'show', itemId: 'x' }, done(item({ source: 'records/notes', itemDate: null, text: 'Title: Tiles\n\nDate: 2024-03-10\nstays' }))).body.item;
   assert.equal(body.text.trim(), 'Date: 2024-03-10\nstays', 'a date line in the body is the text of the person');
 });
+
+it('A-76: sensitive records are left out unless the page asks for them', () => {
+  for (const [command, payload] of [['search', { query: 'x' }], ['timeline', {}]]) {
+    assert.ok(readArguments(readRequest(command, payload)).includes('--hide-sensitive'));
+    assert.ok(readArguments(readRequest(command, { ...payload, sensitive: 'yes' })).includes('--hide-sensitive'));
+    assert.ok(!readArguments(readRequest(command, { ...payload, sensitive: true })).includes('--hide-sensitive'));
+    const answer = json => readAnswer(readRequest(command, payload), { code: 0, json: { results: [], items: [], next: null, ...json } }).body.hidden;
+    assert.deepEqual([answer({ hidden: true }), answer({ hidden: 'true' }), answer({})], [true, false, false]);
+  }
+});

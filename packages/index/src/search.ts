@@ -10,7 +10,11 @@ export interface ItemFilters {
   source?: string | readonly string[];
   profile?: string;
   collection?: string;
+  /** A-76: leave out items at the levels of `SENSITIVE`. For what a screen shows; it protects nothing. */
+  hideSensitive?: boolean;
 }
+
+const SENSITIVE = "('secret', 'child', 'clinical')";
 
 export interface SearchOptions extends ItemFilters {
   /** Import time: inclusive lower and exclusive upper bound. */
@@ -81,6 +85,7 @@ function whereItems(options: ItemFilters, more: readonly (readonly [string, SqlV
     sql.push(`i.source IN (${sources.map(() => '?').join(', ')})`);
     values.push(...sources);
   }
+  if (options.hideSensitive) sql.push(`(i.sensitivity IS NULL OR i.sensitivity NOT IN ${SENSITIVE})`);
   return { sql, values };
 }
 
@@ -98,6 +103,22 @@ const headStatement = (db: SqlDriver) => {
   const read = db.prepare('SELECT text FROM chunks WHERE item_id=? AND ord=0');
   return (itemId: string) => (read.get(itemId)?.text as string | undefined) ?? null;
 };
+
+/** A-76: does the vault hold an item at the hidden levels that these filters (and words) would show? */
+export function hidesSensitive(db: SqlDriver, options: SearchOptions | TimelineOptions, query?: string): boolean {
+  const search: SearchOptions = query === undefined ? {} : options;
+  const { sql, values } = whereItems({ ...options, hideSensitive: false }, [
+    ['i.imported_at >=', optionalDate(search.importedFrom)],
+    ['i.imported_at <', optionalDate(search.importedUntil)],
+    ['i.tier =', search.tier],
+  ]);
+  sql.push(`i.sensitivity IN ${SENSITIVE}`);
+  if (query === undefined) return db.prepare(`SELECT 1 FROM items i WHERE ${sql.join(' AND ')} LIMIT 1`).get(...values) !== undefined;
+  const expression = search.fts ? query : plainQuery(db, query);
+  if (!query.trim() || expression === undefined) return false;
+  return db.prepare(`SELECT 1 FROM chunks_fts JOIN chunks c ON c.chunk_id=chunks_fts.rowid JOIN items i USING (item_id)
+    WHERE ${['chunks_fts MATCH ?', ...sql].join(' AND ')} LIMIT 1`).get(expression, ...values) !== undefined;
+}
 
 /** Search plain words, or a raw FTS5 expression with `fts`. Keeps the best chunk of each item; order: `sort`. */
 export function search(db: SqlDriver, query: string, options: SearchOptions = {}): SearchHit[] {

@@ -65,6 +65,7 @@
       <div id="sources" class="sources" role="group" aria-labelledby="sources-title">
         <h2 id="sources-title">Show only</h2>
       </div>
+      <button type="button" id="hide-sensitive" class="menu-item switch" role="switch" aria-checked="true"><span class="track" aria-hidden="true"></span>Hide sensitive records</button>
       <button type="button" id="lock" class="secondary lock"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Lock now</button>
     </header>
 
@@ -73,12 +74,14 @@
         <h1 class="sr-only">Search</h1>
         <div id="search-tools"></div>
         <p id="search-status" class="count" role="status"></p>
+        <p id="search-hidden" class="help hidden-note" hidden>Some sensitive records are hidden.</p>
         <div id="search-results"></div>
       </section>
 
       <section id="timeline-view" class="list" aria-labelledby="timeline-title" hidden>
         <h1 id="timeline-title">Timeline</h1>
         <p id="timeline-status" class="count" role="status"></p>
+        <p id="timeline-hidden" class="help hidden-note" hidden>Some sensitive records are hidden.</p>
         <div id="timeline-days"></div>
         <button type="button" id="timeline-more" class="secondary wide" hidden>Load more</button>
         <section id="undated" aria-labelledby="undated-title" hidden>

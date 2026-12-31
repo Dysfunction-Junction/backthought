@@ -123,7 +123,7 @@ const READ_STRING_OPTIONS = ['sort', 'imported-from', 'imported-until', 'before'
  * A-70: `fts`: the query is a raw FTS5 expression. `undated`: also list items without a date. A `*-stdin` flag reads
  * that value from stdin line 2, after the credential on line 1, so it never appears in the process arguments.
  */
-const READ_BOOLEAN_OPTIONS = ['fts', 'undated', 'query-stdin', 'id-stdin', 'before-stdin'] as const;
+const READ_BOOLEAN_OPTIONS = ['fts', 'undated', 'hide-sensitive', 'query-stdin', 'id-stdin', 'before-stdin'] as const;
 const P1_STRING_OPTIONS = ['display-name', 'basis', 'note', 'child-prompts'] as const;
 const P3_STRING_OPTIONS = ['label', 'copy', 'anchor-svg', 'cadence', 'anchor'] as const;
 const P3_BOOLEAN_OPTIONS = ['qr-invert', 'include-keyring-irreversible', 'verify', 'adopt'] as const;
@@ -155,8 +155,8 @@ const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
   'init': { words: 1, options: [...COMMON, 'passphrase-stdin', 'json'], keyed: false },
   'import': { words: 1, positional: 'path', options: [...COMMON, ...CREDENTIAL, 'json', 'profile', 'collection', 'as'], keyed: true },
   'search': { words: 1, positional: 'query', options: [...COMMON, ...CREDENTIAL, 'json', ...FILTERS,
-    'imported-from', 'imported-until', 'sort', 'fts', 'query-stdin'], keyed: true },
-  'timeline': { words: 1, options: [...COMMON, ...CREDENTIAL, 'json', ...TIMELINE_FILTERS, 'undated', 'before', 'before-stdin'], keyed: true },
+    'imported-from', 'imported-until', 'sort', 'fts', 'hide-sensitive', 'query-stdin'], keyed: true },
+  'timeline': { words: 1, options: [...COMMON, ...CREDENTIAL, 'json', ...TIMELINE_FILTERS, 'undated', 'hide-sensitive', 'before', 'before-stdin'], keyed: true },
   'show': { words: 1, positional: 'item', options: [...COMMON, ...CREDENTIAL, 'json', 'id-stdin'], keyed: true },
   'vault verify': { words: 2, options: [...COMMON, 'json'], keyed: false },
   // P-5b (W4, A-62): read-only recovery key check (0 KDF, recovery key only, never writes).
@@ -213,6 +213,7 @@ ALL_OPTIONS.help = { type: 'boolean', short: 'h' };
 ALL_OPTIONS.source = { type: 'string', multiple: true }; // A-72: a filter can stand for several sources
 
 export interface SearchFilters {
+  hideSensitive?: boolean;
   /** `from` and `until` filter the item date, `importedFrom` and `importedUntil` the import time (A-70). */
   from?: string;
   until?: string;
@@ -650,6 +651,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
       ...(values['imported-until'] !== undefined ? { importedUntil: dateOption(values['imported-until'], 'imported-until') } : {}),
       ...(values.sort !== undefined ? { sort: sortOption(values.sort) } : {}),
       ...(values.fts === true ? { fts: true } : {}),
+      ...(values['hide-sensitive'] === true ? { hideSensitive: true } : {}),
     },
     ...(spec.positional === 'target' ? { target: operand } : {}),
     ...(spec.positional === 'output' ? { output: operand } : {}),
@@ -762,7 +764,7 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
     + '  An unknown name prints the list of sources and how to get each file.\n',
   'search': 'Usage: backthought search <words> | --query-stdin  [--from <date>] [--until <date>] [--imported-from <date>]\n'
     + '       [--imported-until <date>] [--source <s>]... [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
-    + '       [--sort <best|newest>] [--fts] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '       [--sort <best|newest>] [--fts] [--hide-sensitive] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Finds items that hold all the words (at most 100). The last word also matches the start of a longer word.\n'
     + '  Punctuation is ignored.\n'
     + '  --from / --until filter by the item\'s own date and leave out items without one. --imported-from /\n'
@@ -770,12 +772,14 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
     + '  --source <s>: only items of this source, for example google-takeout/mail or records/messages. Repeat it for more.\n'
     + '  --sort newest: the newest of all matches by their own date, items without a date last. Default: the best matches.\n'
     + '  --fts: the query is a raw SQLite FTS5 expression, for example \'invoice NOT draft\'.\n'
+    + '  --hide-sensitive: leave out items at the levels secret, child and clinical. It changes only what is printed.\n'
     + '  --query-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the query.\n',
   'timeline': 'Usage: backthought timeline [--from <date>] [--until <date>] [--source <s>]... [--profile <p>] [--collection <c>]\n'
-    + '       [--undated] [--limit <1-1000>] [--before <position> | --before-stdin] [--json]\n'
+    + '       [--undated] [--hide-sensitive] [--limit <1-1000>] [--before <position> | --before-stdin] [--json]\n'
     + '       [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Lists items, newest first by their own date (50 unless you give --limit). When there are more, the output ends\n'
     + '  with the position of the next page (`--json`: next): repeat the command with --before and that position.\n'
+    + '  --hide-sensitive: leave out items at the levels secret, child and clinical. It changes only what is printed.\n'
     + '  --undated: also list items without a date, after all others. A date filter leaves them out.\n'
     + '  --before-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the position.\n',
   'show': 'Usage: backthought show <item-id> | --id-stdin  [--json] [--passphrase-stdin | --recovery-key-stdin]\n'

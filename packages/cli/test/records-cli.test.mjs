@@ -79,6 +79,19 @@ test('the level of a line can raise the level of its item, and never lower it', 
   const h = await home(t);
   const path = await h.zip('levels.zip', { 'notes/a': [...TIERS.map(sensitivity => record(sensitivity, { sensitivity, text: 'levelword' })), record('unset', { text: 'levelword' })].join('\n') });
   assert.equal((await h.json(['import', path])).itemsAdded, 7);
+  // A-76: only with the option, and it says that something is missing.
+  const titles = async argv => {
+    const { results, items, hidden } = await h.json(argv);
+    return [(results ?? items).map(item => item.title.replace('Title ', '')).sort(), hidden];
+  };
+  const all = [...TIERS, 'unset'].sort();
+  for (const argv of [['search', 'levelword'], ['timeline', '--undated']]) {
+    assert.deepEqual(await titles(argv), [all, undefined]);
+    assert.deepEqual(await titles([...argv, '--hide-sensitive']), [['personal', 'private', 'public', 'unset'], true]);
+    assert.match(await h.run([...argv, '--hide-sensitive']), /\nSome sensitive items are hidden\.\n$/u);
+    assert.deepEqual(await titles([...argv, '--hide-sensitive', '--source', 'records/calls']), [[], false], 'nothing hidden behind this filter');
+  }
+  assert.deepEqual(await titles(['search', 'nothingelse', '--hide-sensitive']), [[], false]);
   const levels = {};
   const replay = openVaultReplay(join(h.vault, 'vault'), { recoveryKey: decodeRecoveryKey(h.recoveryKey) });
   try {

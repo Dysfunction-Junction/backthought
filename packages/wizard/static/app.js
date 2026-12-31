@@ -42,12 +42,19 @@ const reader = createReader($('reader'), { onBack: leaveReader });
 const box = createSearchBox({ onSearch: () => { void search(); } });
 const dates = createDateRange({ onChange: searchAgain });
 const order = createOrder(searchAgain);
-const sources = createSourceFilter(() => {
+const sources = createSourceFilter(newLists);
+
+/** Another filter: both lists start again. */
+function newLists() {
   timeline = newTimeline();
   changed.add('timeline');
   if (view === 'timeline') void loadTimeline();
   searchAgain();
-});
+}
+
+/** A-76: on after every unlock. It is about what other people can see on the screen, and protects nothing. */
+const hidesSensitive = () => $('hide-sensitive').getAttribute('aria-checked') === 'true';
+const hideSensitive = on => $('hide-sensitive').setAttribute('aria-checked', String(on));
 
 function newTimeline() {
   return { items: [], next: null, loaded: false, ready: false, undated: [], undatedNext: null, undatedLoaded: false, loading: null };
@@ -67,13 +74,14 @@ function clearContent() {
   timeline = newTimeline();
   for (const id of ['search-status', 'search-results', 'timeline-status', 'timeline-days', 'undated-items', 'reader', 'import-profile',
     'import-state', 'import-note', 'import-summary']) $(id).replaceChildren();
-  for (const id of ['undated', 'timeline-more', 'import-result']) $(id).hidden = true;
+  for (const id of ['undated', 'timeline-more', 'import-result', 'search-hidden', 'timeline-hidden']) $(id).hidden = true;
   $('shell').classList.remove('reading');
   $('import-form').reset();
   showSource();
   box.clear();
   dates.clear();
   sources.set('');
+  hideSensitive(true);
   order.set('match');
   stopPolling();
   starting = false;
@@ -213,7 +221,7 @@ function show(next) {
   $('timeline-view').hidden = next !== 'timeline';
   $('reader').hidden = next === 'import';
   $('import-view').hidden = next !== 'import';
-  $('sources').hidden = next === 'import';
+  $('sources').hidden = $('hide-sensitive').hidden = next === 'import';
   $('shell').classList.remove('reading');
   if (next === 'timeline' && !timeline.loaded) void loadTimeline();
   if (next === 'import') void pollImport();
@@ -313,7 +321,7 @@ function backToEntry() {
 // Search
 // ---------------------------------------------------------------------------------------------------------------------
 
-const only = () => (sources.value() ? { source: sources.value() } : {});
+const only = () => ({ ...(sources.value() ? { source: sources.value() } : {}), ...(hidesSensitive() ? {} : { sensitive: true }) });
 
 /** The same words with another source or other dates. */
 function searchAgain() {
@@ -323,6 +331,7 @@ function searchAgain() {
 async function search(query = box.words()) {
   const run = ++searchRun;
   changed.add('search');
+  $('search-hidden').hidden = true;
   if (!query) {
     found = null;
     renderResults();
@@ -345,6 +354,7 @@ async function search(query = box.words()) {
     return;
   }
   found = { query, items: result.items, more: result.more };
+  $('search-hidden').hidden = !result.hidden;
   renderResults();
   closeReaderIfGone();
 }
@@ -392,7 +402,7 @@ async function loadTimeline(undated = false) {
   state.loaded = true;
   $('timeline-status').textContent = '';
   if (first) {
-    $('undated').hidden = $('timeline-more').hidden = true;
+    $('undated').hidden = $('timeline-more').hidden = $('timeline-hidden').hidden = true;
     $('undated-items').replaceChildren();
     $('timeline-days').replaceChildren(createBusy('Loading...'));
   }
@@ -409,6 +419,7 @@ async function loadTimeline(undated = false) {
     } else if (!result.ignore) $('timeline-status').textContent = text;
     return;
   }
+  $('timeline-hidden').hidden = !result.hidden;
   if (undated) {
     state.undatedLoaded = true;
     state.undatedNext = result.next;
@@ -598,6 +609,10 @@ $('undated-more').addEventListener('click', () => { void loadTimeline(true); });
 $('other-vault').addEventListener('toggle', () => { void openOther(); });
 $('other-form').addEventListener('submit', event => { void useOther(event); });
 $('import-source').addEventListener('change', showSource);
+$('hide-sensitive').addEventListener('click', () => {
+  hideSensitive(!hidesSensitive());
+  newLists();
+});
 $('import-form').addEventListener('submit', event => { void startImport(event); });
 $('import-cancel').addEventListener('click', () => { void session.cancelImport(importJob).then(result => { if (!result.ignore) void pollImport(); }); });
 $('import-see').addEventListener('click', () => show('timeline'));

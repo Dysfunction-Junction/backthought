@@ -28,8 +28,8 @@ const SOURCES = {
 export type ReadSource = keyof typeof SOURCES;
 
 export type ReadRequest =
-  | { command: 'search'; query: string; newest?: boolean; source?: ReadSource; from?: string; until?: string }
-  | { command: 'timeline'; source?: ReadSource; before?: string; undated?: boolean }
+  | { command: 'search'; query: string; newest?: boolean; sensitive?: boolean; source?: ReadSource; from?: string; until?: string }
+  | { command: 'timeline'; sensitive?: boolean; source?: ReadSource; before?: string; undated?: boolean }
   | { command: 'show'; itemId: string };
 
 /** The page says when there are more. */
@@ -56,7 +56,8 @@ function instant(value: unknown): value is string {
 export function readRequest(command: ReadCommand, payload: Readonly<Record<string, unknown>>): ReadRequest | string {
   const { source } = payload;
   if (source !== undefined && !isSource(source)) return 'Choose one of the listed sources.';
-  const only = source === undefined ? {} : { source };
+  // A-76: sensitive records are left out unless the page asks for them.
+  const only = { ...(source === undefined ? {} : { source }), ...(payload.sensitive === true ? { sensitive: true } : {}) };
   if (command === 'search') {
     const { query, from, until, newest } = payload;
     if (typeof query !== 'string') return 'Type what you are looking for.';
@@ -86,7 +87,8 @@ export function readRequest(command: ReadCommand, payload: Readonly<Record<strin
 export function readArguments(request: ReadRequest): string[] {
   if (request.command === 'show') return ['--id-stdin'];
   if (request.source !== undefined && !isSource(request.source)) throw new Error('invalid source');
-  const source = request.source === undefined ? [] : SOURCES[request.source].map(name => `--source=${name}`);
+  const source: string[] = request.source === undefined ? [] : SOURCES[request.source].map(name => `--source=${name}`);
+  if (request.sensitive !== true) source.push('--hide-sensitive');
   if (request.command === 'search') {
     for (const date of [request.from, request.until]) if (date !== undefined && !instant(date)) throw new Error('invalid date');
     return ['--query-stdin', `--limit=${SEARCH_LIMIT}`, `--sort=${request.newest === true ? 'newest' : 'best'}`, ...source,
@@ -264,7 +266,7 @@ export function readAnswer(request: ReadRequest, result: ChildResult): ReadAnswe
   } else if (code === undefined) {
     const items = listedAll(request.command, request.command === 'search' ? json.results : json.items);
     if (items !== undefined) {
-      return { status: 200, body: { ok: true, items, ...(request.command === 'search'
+      return { status: 200, body: { ok: true, items, hidden: json.hidden === true, ...(request.command === 'search'
         ? { more: items.length >= SEARCH_LIMIT }
         : { next: typeof json.next === 'string' && POSITION.test(json.next) ? json.next : null }) } };
     }
