@@ -68,7 +68,8 @@ function cli(args, input, env) {
   assert.equal(result.status, 0, result.stderr);
   return result.stdout;
 }
-assert.match(cli(['--version']), /^backthought 0\.1\.1\r?\n$/u);
+const { version } = JSON.parse(readFileSync('packages/cli/package.json', 'utf8'));
+assert.equal(cli(['--version']).trimEnd(), `backthought ${version}`);
 const pass = 'V8 synthetic fixture only\n';
 cli(['init', '--vault', 'home', '--passphrase-stdin'], pass);
 await writeMultiPartTakeoutFolder(join(consumer, 'takeout'), { contactsCount: 5, calendarEvents: 4, mailMessages: 6 });
