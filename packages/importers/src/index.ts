@@ -74,6 +74,16 @@ export {
 } from './importers/mail.js';
 export type { ParsedEmail, ParsedEmailAddress } from './importers/mail.js';
 
+export {
+  formatRecord,
+  MAX_RECORD_LINE_BYTES,
+  RECORD_CATEGORIES,
+  RECORD_MIME,
+  recordsImporter,
+  recordsImporters,
+} from './importers/records.js';
+export type { RecordCategory } from './importers/records.js';
+
 export { computeBlobId, deriveCollectionIdKey, loadExistingItemKeys, tombstoneDigest } from './vault-state.js';
 export type { ReadVaultRecordFn } from './vault-state.js';
 
@@ -83,16 +93,27 @@ export type { ImportArchiveOptions, ImportErrorCode } from './pipeline.js';
 import { calendarDeriver, calendarImporter } from './importers/calendar.js';
 import { contactsDeriver, contactsImporter } from './importers/contacts.js';
 import { mailDeriver, mailImporter } from './importers/mail.js';
+import type { Buffer } from 'node:buffer';
+import { formatRecord, RECORD_MIME, recordsImporters } from './importers/records.js';
 import type { Deriver, Importer } from './types.js';
 
 export const DEFAULT_IMPORTERS: readonly Importer[] = Object.freeze([
   contactsImporter,
   calendarImporter,
   mailImporter,
+  ...recordsImporters,
 ]);
 
 export const DEFAULT_DERIVERS: readonly Deriver[] = Object.freeze([
   contactsDeriver,
   calendarDeriver,
   mailDeriver,
+]);
+
+/**
+ * A-72: the text of the item types that `describe.ts` renders, by MIME type. The indexed text of a type must not change
+ * without a new `DERIVER_VERSION` in the command line. `truncated`: the bytes are the start of a larger item.
+ */
+export const DESCRIBED_TYPES: ReadonlyMap<string, (bytes: Buffer, truncated: boolean) => string> = new Map([
+  [RECORD_MIME, formatRecord],
 ]);

@@ -814,18 +814,22 @@ async function readIndex<T>(
 
 /** What search and timeline results share. `date` (the v0.1 field) is the item date since A-70. */
 async function listed(item: IndexedItem) {
-  const { itemTitle } = await import('./derive.ts');
+  const { isWholeDay, itemTitle } = await import('./derive.ts');
+  const wholeDay = isWholeDay(item.mime, item.head);
   return {
     date: item.source_at, itemDate: item.source_at, importedAt: item.imported_at, source: item.source,
     title: itemTitle(item.title, item.mime, item.head), itemId: item.item_id, eventSeq: item.event_seq,
+    ...(wholeDay === undefined ? {} : { wholeDay }),
   };
 }
+
+const dateText = (date: string | null, wholeDay?: boolean) => (wholeDay ? date?.slice(0, 10) : date);
 
 /** A-49: each line names its event sequence number, so a redaction target can be picked without --json. */
 function resultLine(r: Awaited<ReturnType<typeof listed>> & { snippet: string }): string {
   const id = r.itemId === String(r.eventSeq) ? '' : `  item ${r.itemId}`;
   const text = r.title === null || r.snippet.includes(r.title) ? r.snippet : [r.title, r.snippet].filter(Boolean).join(' | ');
-  const date = r.itemDate ?? `imported ${r.importedAt}`;
+  const date = dateText(r.itemDate, r.wholeDay) ?? `imported ${r.importedAt}`;
   return printable(`${date}  ${r.source}  event ${r.eventSeq}${id}  ${text}`).replace(/[\n\t]/gu, ' ') + '\n';
 }
 
@@ -855,22 +859,23 @@ async function timeline(ctx: Context): Promise<void> {
 }
 
 async function show(ctx: Context): Promise<void> {
-  const { displayText, itemTitle, loadParsers } = await import('./derive.ts');
+  const { displayText, isWholeDay, itemTitle, loadParsers } = await import('./derive.ts');
   const parsers = await loadParsers();
   const item = await readIndex(ctx, (index, options) => index.readIndexItem(options, ctx.request.itemId ?? '',
     (record, frames) => ({ ...record, ...displayText(parsers, record.mime, frames) })));
   // One answer for an unknown, hidden, erased or redacted item: it never says that something was there.
   if (item === undefined) throw new CliError('NOT_FOUND', 'the vault holds no item with this id');
+  const wholeDay = isWholeDay(item.mime, item.text);
   const shown = {
     itemId: item.itemId, eventSeq: item.eventSeq, title: itemTitle(item.title, item.mime, item.text),
     itemDate: item.sourceAt, importedAt: item.importedAt, source: item.source, profile: item.profile,
-    text: item.text, truncated: item.truncated,
+    text: item.text, truncated: item.truncated, ...(wholeDay === undefined ? {} : { wholeDay }),
   };
   if (ctx.request.json) {
     ctx.out(shown);
     return;
   }
-  ctx.out(printable(`Title: ${shown.title ?? '(none)'}\nDate: ${shown.itemDate ?? '(none)'}\nImported: ${shown.importedAt}\n`
+  ctx.out(printable(`Title: ${shown.title ?? '(none)'}\nDate: ${dateText(shown.itemDate, wholeDay) ?? '(none)'}\nImported: ${shown.importedAt}\n`
     + `Source: ${shown.source}\nProfile: ${shown.profile}\n\n${shown.text || '(no readable text)'}\n`
     + (shown.truncated ? '\n(The text was cut: this item is too large to show in full.)\n' : '')));
 }
@@ -1514,15 +1519,16 @@ export interface ImportSummary {
 /** Design 4a.3 step 5: every archive item counted once. Skips, parts and entries come from the LAST run. */
 export function summarise(runA: ImportResult, runB: ImportResult | undefined, collectionsCreated: number): ImportSummary {
   const last = runB ?? runA;
-  const skippedByReason: Record<string, number> = {};
-  for (const error of last.itemErrors) skippedByReason[error.code] = (skippedByReason[error.code] ?? 0) + 1;
   return {
     itemsAdded: runA.totalItemsImported + (runB?.totalItemsImported ?? 0),
-    itemsAlreadyPresent: runA.totalItemsSkipped - runA.totalItemsErrored,
+    // A-72: Run A defers an item whose collection has no key yet. An item that Run A deferred and Run B did not add is a
+    // second copy of an item in the same archive, so it counts as already present.
+    itemsAlreadyPresent: runA.totalItemsSkipped - runA.totalItemsErrored
+      + (runB === undefined ? 0 : runA.totalItemsDeferred - runB.totalItemsImported),
     itemsSkipped: last.totalItemsErrored,
     // A-49: Run B reads the whole archive again and refuses the same items again, so the count comes from Run A only.
     itemsRefusedRedacted: runA.totalItemsRefusedRedacted ?? 0,
-    skippedByReason,
+    skippedByReason: { ...last.itemErrorCounts },
     partsCount: last.partsCount,
     parts: last.parts,
     unrecognisedEntries: last.unrecognisedEntries.length,

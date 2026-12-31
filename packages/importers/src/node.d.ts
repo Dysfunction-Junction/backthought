@@ -24,6 +24,7 @@ declare module 'node:buffer' {
     concat(values: readonly Uint8Array[], totalLength?: number): Buffer;
     isBuffer(value: unknown): value is Buffer;
   };
+  export function isUtf8(input: Uint8Array): boolean;
 }
 
 declare module 'node:crypto' {

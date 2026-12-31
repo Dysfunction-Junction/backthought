@@ -201,7 +201,7 @@ test('keyboard: Tab goes through the three columns in order, Enter opens, Escape
   await page.search('bread');
   await page.js("document.querySelector('[data-go=search]').focus()");
   const order = ['Search'];
-  for (let i = 0; i < 17; i++) {
+  for (let i = 0; i < 23; i++) {
     await page.tab();
     order.push(await page.js(() => {
       const node = document.activeElement;
@@ -209,8 +209,8 @@ test('keyboard: Tab goes through the three columns in order, Enter opens, Escape
       return node.id === 'reader' ? 'reader' : node.classList.contains('entry') ? 'entry' : node.getAttribute('aria-label') ?? node.textContent;
     }));
   }
-  assert.deepEqual(order, ['Search', 'Timeline', 'Import', 'Everything', 'Mail', 'Calendar', 'Contacts', 'Lock now', 'Search what you imported',
-    'Search', 'Dates', 'Best match', 'Newest first', 'entry', 'entry', 'entry', 'reader', order.at(-1)]);
+  assert.deepEqual(order, ['Search', 'Timeline', 'Import', 'Everything', 'Mail', 'Calendar', 'Contacts', 'Messages',
+    'Calls', 'Notes', 'Browsing', 'Documents', 'Other', 'Lock now', 'Search what you imported', 'Search', 'Dates', 'Best match', 'Newest first', 'entry', 'entry', 'entry', 'reader', order.at(-1)]);
   await page.openItem('That bread recipe');
   assert.equal(await page.js('document.activeElement.textContent'), 'That bread recipe');
   await page.escape();

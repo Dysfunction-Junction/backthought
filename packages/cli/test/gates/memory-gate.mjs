@@ -166,6 +166,44 @@ try {
     results.push(checkMeasurement('show', credential, dense));
   }
 
+  // 3c. A records file of about 100 MiB (A-72): lines up to the 8 MiB limit, in the forms that cost the most to check and
+  // to read, short lines, bad lines and a line over the limit. Its own home, and both ways to unlock.
+  const line = (id, fields, unknown = '') => `{${unknown}${JSON.stringify({ v: 1, id, title: `TEST ONLY ${id}`, time: '2024-03-10', ...fields }).slice(1)}`;
+  const longLines = [
+    line('ascii', { text: 'velmoquist '.repeat(760_000) }),
+    line('wide', { text: '\u4e16\u754c '.repeat(1_190_000) }),
+    line('escaped', { text: 'E' }).replace('"E"', `"${'\\u4e16'.repeat(1_390_000)}"`),
+    line('nested', { text: 'velmoquist' }, `"x":[${'[],'.repeat(2_700_000)}[]],`),
+    line('objects', { text: 'velmoquist' }, `"x":[${'{"a":""},'.repeat(900_000)}0],`),
+  ];
+  const recordLines = [...longLines, line('over', { text: 'x'.repeat(9 * 1024 * 1024) }), ...Array(100_000).fill('{}'),
+    ...Array.from({ length: SMOKE ? 20 : 200 }, (_, i) => line(`short-${i}`, { text: `velmoquist ${i}` }))];
+  for (let i = 0; i < 5; i++) recordLines.push(line(`more-${i}`, { text: `${i} \u00e9`.repeat(1_700_000) }));
+  const recordsArchive = join(root, 'records.zip');
+  await writeZipArchive(recordsArchive, [{ path: 'backthought-records/v1/messages/a.jsonl', data: Buffer.from(recordLines.join('\n'), 'utf8'), compression: 'store' }]);
+  for (const [credential, flag, secret, base] of [['recovery', '--recovery-key-stdin', recoveryKey, homeRec], ['passphrase', '--passphrase-stdin', PASSPHRASE, homePass]]) {
+    const home = join(root, `home-records-${credential}`);
+    cpSync(base, home, { recursive: true });
+    const cli = argv => {
+      const result = measureCliPeakRss([...argv, '--vault', home, flag, '--json'], { stdin: secret + '\n' });
+      assert.equal(result.status, 0, `${argv[0]} (records, ${credential}) failed: ${result.stderr}`);
+      return result;
+    };
+    const imported = cli(['import', recordsArchive]);
+    const { itemsAdded, itemsSkipped } = JSON.parse(imported.stdout);
+    assert.equal(itemsAdded + itemsSkipped, recordLines.length);
+    assert.equal(itemsSkipped, 100_001);
+    results.push(checkMeasurement('import', credential, imported));
+    const found = cli(['search', 'velmoquist']);
+    assert.ok(JSON.parse(found.stdout).results.length > 0);
+    results.push(checkMeasurement('search', credential, found));
+    const listed = JSON.parse(cli(['timeline', '--limit', '1000']).stdout).items;
+    for (const id of ['wide', 'nested', 'escaped']) {
+      results.push(checkMeasurement('show', credential, cli(['show', listed.find(item => item.title === `TEST ONLY ${id}`).itemId])));
+    }
+    results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
+  }
+
   // 4. index rebuild (passphrase, then recovery)
   const rebuildPass = measureCliPeakRss(['index', 'rebuild', '--vault', homePass, '--passphrase-stdin'], {
     stdin: PASSPHRASE + '\n',

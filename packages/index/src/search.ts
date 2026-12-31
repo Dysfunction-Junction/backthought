@@ -6,7 +6,8 @@ export interface ItemFilters {
   /** Item date (`source_at`): inclusive lower and exclusive upper bound. Either one leaves out undated items. */
   from?: string;
   until?: string;
-  source?: string;
+  /** One source, or items of any of these. */
+  source?: string | readonly string[];
   profile?: string;
   collection?: string;
 }
@@ -72,13 +73,23 @@ function where(conditions: readonly (readonly [string, SqlValue | undefined])[])
   return { sql: given.map(([column]) => `${column} ?`), values: given.map(([, value]) => value) };
 }
 
+/** `where` for item filters. Several sources are one condition; an empty list matches nothing. */
+function whereItems(options: ItemFilters, more: readonly (readonly [string, SqlValue | undefined])[] = []) {
+  const { sql, values } = where([...itemFilters(options), ...more]);
+  if (options.source !== undefined) {
+    const sources = typeof options.source === 'string' ? [options.source] : options.source;
+    sql.push(`i.source IN (${sources.map(() => '?').join(', ')})`);
+    values.push(...sources);
+  }
+  return { sql, values };
+}
+
 const optionalDate = (value: string | undefined) => (value === undefined ? undefined : importDate(value));
 
 const itemFilters = (options: ItemFilters) => [
   // A comparison with NULL is never true, so a date bound leaves out undated items.
   ['i.source_at >=', optionalDate(options.from)],
   ['i.source_at <', optionalDate(options.until)],
-  ['i.source =', options.source],
   ['i.profile =', options.profile],
   ['i.collection =', options.collection],
 ] as const;
@@ -92,8 +103,7 @@ const headStatement = (db: SqlDriver) => {
 export function search(db: SqlDriver, query: string, options: SearchOptions = {}): SearchHit[] {
   const limit = checkLimit(options.limit ?? 20);
   if (!query.trim()) return [];
-  const { sql, values } = where([
-    ...itemFilters(options),
+  const { sql, values } = whereItems(options, [
     ['i.imported_at >=', optionalDate(options.importedFrom)],
     ['i.imported_at <', optionalDate(options.importedUntil)],
     ['i.tier =', options.tier],
@@ -145,7 +155,7 @@ export function search(db: SqlDriver, query: string, options: SearchOptions = {}
 /** Items, newest first by item date, then by event number. Undated items come last, and only with `undated`. */
 export function timeline(db: SqlDriver, options: TimelineOptions = {}): TimelinePage {
   const limit = checkLimit(options.limit ?? 50);
-  const { sql, values } = where(itemFilters(options));
+  const { sql, values } = whereItems(options);
   if (!options.undated) sql.push('i.source_at IS NOT NULL');
   const { before } = options;
   if (before?.sourceAt === null) {

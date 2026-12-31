@@ -31,10 +31,20 @@
 .dot.mail { background: #818cf8; }
 .dot.calendar { background: var(--calendar); }
 .dot.contacts { background: var(--contacts); }
+.dot.messages { background: var(--messages); }
+.dot.calls { background: var(--calls); }
+.dot.notes { background: var(--notes); }
+.dot.browsing { background: var(--browsing); }
+.dot.documents { background: var(--documents); }
 .source { font-weight: 700; color: var(--text); }
 .source.mail { color: var(--mail); }
 .source.calendar { color: var(--calendar); }
 .source.contacts { color: var(--contacts); }
+.source.messages { color: var(--messages); }
+.source.calls { color: var(--calls); }
+.source.notes { color: var(--notes); }
+.source.browsing { color: var(--browsing); }
+.source.documents { color: var(--documents); }
 .day { font-size: 13px; color: #c7d2fe; padding: 14px 12px 6px; }
 .entry { display: block; width: 100%; background: none; border: 1px solid transparent; border-bottom-color: rgba(255, 255, 255, 0.06);
   border-radius: var(--radius-sm); padding: 11px 12px; text-align: left; }

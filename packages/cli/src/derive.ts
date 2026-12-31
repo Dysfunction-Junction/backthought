@@ -26,12 +26,13 @@ export const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_CHUNKS = 1024;
 const CHUNK_CHARS = 800;
 
-export type Parsers = Pick<typeof import('importers'), 'parseEmailMessage' | 'parseVcard' | 'formatContactText' | 'parseIcalendar'>;
+export type Parsers = Pick<typeof import('importers'), 'parseEmailMessage' | 'parseVcard' | 'formatContactText' | 'parseIcalendar'
+  | 'DESCRIBED_TYPES'>;
 
 /** The importers' synchronous parsers, as the projection and the write-time classifier use them. */
 export async function loadParsers(): Promise<Parsers> {
-  const { parseEmailMessage, parseVcard, formatContactText, parseIcalendar } = await import('importers');
-  return { parseEmailMessage, parseVcard, formatContactText, parseIcalendar };
+  const { parseEmailMessage, parseVcard, formatContactText, parseIcalendar, DESCRIBED_TYPES } = await import('importers');
+  return { parseEmailMessage, parseVcard, formatContactText, parseIcalendar, DESCRIBED_TYPES };
 }
 
 /**
@@ -233,20 +234,35 @@ export function shownText(mime: string | null, text: string): string {
 /**
  * A-70: the text of an item's timeline snippet, from its first chunk. The title and the date of a mail are shown beside
  * it, so its snippet starts at the body: after the first blank line, which `renderItem` writes between the header lines
- * and the body. Without a body in the first chunk it is the sender. Nothing inside the body is removed.
+ * and the body. Without a body in the first chunk it is the sender. Nothing inside the body is removed. The types of A-72
+ * have the same form.
  */
 export function timelineText(mime: string | null, head: string | null): string {
   const text = head ?? '';
-  if (mediaType(mime) !== 'message/rfc822') return shownText(mime, text);
+  const type = mediaType(mime);
+  if (type !== 'message/rfc822' && !isDescribed(type)) return shownText(mime, text);
   const blank = text.indexOf('\n\n');
   const body = blank === -1 ? '' : shownText(mime, text.slice(blank + 2));
   if (body.trim()) return body;
-  return /^From: (.+)$/mu.exec(blank === -1 ? text : text.slice(0, blank))?.[1] ?? '';
+  return /^(?:From|People): (.+)$/mu.exec(blank === -1 ? text : text.slice(0, blank))?.[1] ?? '';
 }
 
 /** A MIME type without its parameters, in lower case. */
 function mediaType(mime: string | null): string {
   return (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();
+}
+
+/** The types of A-72, which `importers` renders in one form: `Title:`, `Date:`, other lines, an empty line, the text. */
+const isDescribed = (type: string): boolean => type.startsWith('application/vnd.backthought.') || type === 'text/markdown';
+
+/**
+ * A-72: true when an item's date is a day and not an instant, from the start of its text. A page must not move a day into
+ * another time zone. The date line is always inside the first chunk: a title has at most 300 characters. Undefined for
+ * the older types, whose text does not tell it.
+ */
+export function isWholeDay(mime: string | null, head: string | null): boolean | undefined {
+  if (!isDescribed(mediaType(mime))) return undefined;
+  return /^Title: [^\n]*\nDate: \d{4}-\d\d-\d\d(?:\n|$)/u.test(head ?? '');
 }
 
 /** The first line `renderItem` writes for each type, and the text it writes when the item has no title. */
@@ -255,6 +271,7 @@ const TITLE_LINES: ReadonlyMap<string, RegExp> = new Map([ // a Map: the MIME ty
   ['text/vcard', /^Contact: (.+)$/mu],
   ['text/calendar', /^(?:Calendar|Event): (?!\(untitled event\)$)(.+)$/mu],
 ]);
+const DESCRIBED_TITLE = /^Title: (.+)$/u;
 const MAX_TITLE_CHARS = 200;
 
 /**
@@ -264,7 +281,8 @@ const MAX_TITLE_CHARS = 200;
  */
 export function itemTitle(stored: string | null, mime: string | null, head: string | null): string | null {
   const first = (head ?? '').trimStart().split('\n', 1)[0]!.trimEnd();
-  const title = stored ?? TITLE_LINES.get(mediaType(mime))?.exec(first)?.[1] ?? '';
+  const type = mediaType(mime);
+  const title = stored ?? (isDescribed(type) ? DESCRIBED_TITLE : TITLE_LINES.get(type))?.exec(first)?.[1] ?? '';
   return oneLine(shownText(mime, title), MAX_TITLE_CHARS) || null;
 }
 
@@ -273,9 +291,12 @@ function renderItem(
   parsers: Parsers, mime: string | null, bytes: Buffer, truncated: boolean, budget: TextBudget, shown = false,
 ): boolean {
   const type = (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();
-  if (!['message/rfc822', 'text/vcard', 'text/calendar', 'text/plain'].includes(type)) return false;
+  const described = parsers.DESCRIBED_TYPES.get(type);
+  if (!described && !['message/rfc822', 'text/vcard', 'text/calendar', 'text/plain'].includes(type)) return false;
   try {
-    if (type === 'message/rfc822') {
+    if (described) {
+      budget.add(described(bytes, truncated));
+    } else if (type === 'message/rfc822') {
       const mail = parsers.parseEmailMessage(bytes);
       const head = [`Subject: ${mail.subject}`];
       if (mail.from.length > 0) head.push(`From: ${mail.from.map(person).join(', ')}`);

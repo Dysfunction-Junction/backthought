@@ -3,9 +3,15 @@
 
 const SVG = 'http://www.w3.org/2000/svg';
 
-export const SOURCES = { mail: 'Mail', calendar: 'Calendar', contacts: 'Contacts' };
+export const SOURCES = {
+  mail: 'Mail', calendar: 'Calendar', contacts: 'Contacts', messages: 'Messages', calls: 'Calls', notes: 'Notes',
+  browsing: 'Browsing', documents: 'Documents', other: 'Other',
+};
 /** What an item is. A calendar file is one item with all its events, so it never reads as a single event. */
-const KINDS = { mail: 'Mail', calendar: 'Whole calendar', contacts: 'Contact' };
+const KINDS = {
+  mail: 'Mail', calendar: 'Whole calendar', contacts: 'Contact', messages: 'Messages', calls: 'Call', notes: 'Note',
+  browsing: 'Browsing', documents: 'Document',
+};
 const kindOf = item => KINDS[item.source] ?? 'Item';
 const UNTITLED = { mail: 'Mail without a subject', calendar: 'Calendar without a name', contacts: 'Contact without a name' };
 const titleOf = item => item.title || (UNTITLED[item.source] ?? 'Item without a title');
@@ -92,7 +98,7 @@ export function createEntry(item, { onOpen, query, when }) {
   const id = `e${++entries}`;
   const calendar = item.source === 'calendar';
   const date = !item.date ? 'No date'
-    : when === 'time' ? (calendar ? 'First event' : timeText(item)) : `${calendar ? 'From ' : ''}${shortDay(dayOf(item))}`;
+    : when === 'time' ? (calendar ? 'First event' : item.wholeDay ? '' : timeText(item)) : `${calendar ? 'From ' : ''}${shortDay(dayOf(item))}`;
   return el('li', {}, el('button', {
     type: 'button', class: 'entry', 'data-item': item.itemId,
     'aria-labelledby': `${id}t ${id}s ${id}d`, 'aria-describedby': `${id}x`, on: { click: () => onOpen(item) },
@@ -218,7 +224,7 @@ export function createReader(host, { onBack }) {
     show(item) {
       const heading = el('h1', { tabindex: '-1', dir: 'auto', text: titleOf(item) });
       const day = item.date ? dayText(dayOf(item)) : 'No date';
-      const when = !item.date ? day : item.source === 'calendar' ? `First event: ${day}` : `${day}, ${timeText(item)}`;
+      const when = !item.date ? day : item.source === 'calendar' ? `First event: ${day}` : item.wholeDay ? day : `${day}, ${timeText(item)}`;
       put(back(), el('article', {},
         el('p', { class: 'reader-top' }, el('span', { class: `badge ${item.source}`, text: kindOf(item) }), el('span', { text: when })),
         heading,

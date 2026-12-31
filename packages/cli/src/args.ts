@@ -208,6 +208,7 @@ const ALL_OPTIONS: Record<string, ParseArgsOptionConfig> = Object.fromEntries(
     .map(name => [name, { type: STRING_OPTIONS.has(name) ? 'string' : 'boolean' } as ParseArgsOptionConfig]),
 );
 ALL_OPTIONS.help = { type: 'boolean', short: 'h' };
+ALL_OPTIONS.source = { type: 'string', multiple: true }; // A-72: a filter can stand for several sources
 
 export interface SearchFilters {
   /** `from` and `until` filter the item date, `importedFrom` and `importedUntil` the import time (A-70). */
@@ -217,7 +218,7 @@ export interface SearchFilters {
   importedUntil?: string;
   sort?: 'best' | 'newest';
   fts?: boolean;
-  source?: string;
+  source?: string[];
   profile?: string;
   collection?: string;
   tier?: string;
@@ -350,6 +351,16 @@ export function parseCursor(text: string, undated: boolean): TimelineCursor {
 
 function textOption(raw: string | boolean | undefined): string | undefined {
   return typeof raw === 'string' ? raw : undefined;
+}
+
+const MAX_SOURCE_FILTERS = 64;
+
+function sourceOption(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const list = raw as string[]; // `multiple` makes it a list
+  if (list.some(source => source === '')) throw usage('--source needs a value');
+  if (list.length > MAX_SOURCE_FILTERS) throw usage(`give at most ${MAX_SOURCE_FILTERS} sources`);
+  return list;
 }
 
 function childPromptsOption(raw: string | boolean | undefined): boolean {
@@ -626,7 +637,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     filters: command !== 'search' && command !== 'timeline' ? {} : {
       from: dateOption(values.from, 'from'),
       until: dateOption(values.until, 'until'),
-      source: textOption(values.source),
+      source: sourceOption(values.source),
       profile: textOption(values.profile),
       collection: textOption(values.collection),
       tier: textOption(values.tier),
@@ -744,16 +755,17 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
     + '       [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  A --collection name must start with the import profile and a slash, for example me/holidays.\n',
   'search': 'Usage: backthought search <words> | --query-stdin  [--from <date>] [--until <date>] [--imported-from <date>]\n'
-    + '       [--imported-until <date>] [--source <s>] [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
+    + '       [--imported-until <date>] [--source <s>]... [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
     + '       [--sort <best|newest>] [--fts] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Finds items that hold all the words (at most 100). The last word also matches the start of a longer word.\n'
     + '  Punctuation is ignored.\n'
     + '  --from / --until filter by the item\'s own date and leave out items without one. --imported-from /\n'
     + '  --imported-until filter by the import time. The --until dates are not included.\n'
+    + '  --source <s>: only items of this source, for example google-takeout/mail or records/messages. Repeat it for more.\n'
     + '  --sort newest: the newest of all matches by their own date, items without a date last. Default: the best matches.\n'
     + '  --fts: the query is a raw SQLite FTS5 expression, for example \'invoice NOT draft\'.\n'
     + '  --query-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the query.\n',
-  'timeline': 'Usage: backthought timeline [--from <date>] [--until <date>] [--source <s>] [--profile <p>] [--collection <c>]\n'
+  'timeline': 'Usage: backthought timeline [--from <date>] [--until <date>] [--source <s>]... [--profile <p>] [--collection <c>]\n'
     + '       [--undated] [--limit <1-1000>] [--before <position> | --before-stdin] [--json]\n'
     + '       [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Lists items, newest first by their own date (50 unless you give --limit). When there are more, the output ends\n'

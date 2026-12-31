@@ -22,6 +22,11 @@
   --mail: #a5b4fc;
   --calendar: #34d399;
   --contacts: #fbbf24;
+  --messages: #7dd3fc;
+  --calls: #f0abfc;
+  --notes: #fde68a;
+  --browsing: #fdba74;
+  --documents: #cbd5e1;
   --radius-sm: 12px;
   --radius-md: 18px;
   --radius-full: 9999px;
@@ -72,6 +77,11 @@ input:focus-visible, select:focus-visible { outline-offset: 0; border-color: var
 .badge.mail { background: rgba(99, 102, 241, 0.16); border-color: rgba(99, 102, 241, 0.4); color: var(--mail); }
 .badge.calendar { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.4); color: var(--calendar); }
 .badge.contacts { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); color: var(--contacts); }
+.badge.messages { border-color: var(--messages); color: var(--messages); }
+.badge.calls { border-color: var(--calls); color: var(--calls); }
+.badge.notes { border-color: var(--notes); color: var(--notes); }
+.badge.browsing { border-color: var(--browsing); color: var(--browsing); }
+.badge.documents { border-color: var(--documents); color: var(--documents); }
 
 .brand { display: flex; align-items: center; gap: 11px; }
 .brand img { border-radius: 9px; box-shadow: 0 0 20px rgba(99, 102, 241, 0.4); }

@@ -13,12 +13,18 @@ import type { ChildResult } from './child.ts';
 export const READ_COMMANDS = ['search', 'timeline', 'show'] as const;
 export type ReadCommand = (typeof READ_COMMANDS)[number];
 
-/** The sources the page can filter by: the short name the page uses, and the CLI's name. */
+/** The sources the page can filter by: the short name the page uses, and the CLI's names. One filter can stand for several. */
 const SOURCES = {
-  mail: 'google-takeout/mail',
-  calendar: 'google-takeout/calendar',
-  contacts: 'google-takeout/contacts',
-} as const;
+  mail: ['google-takeout/mail'],
+  calendar: ['google-takeout/calendar'],
+  contacts: ['google-takeout/contacts', 'records/contacts'],
+  messages: ['records/messages'],
+  calls: ['records/calls'],
+  notes: ['records/notes'],
+  browsing: ['records/browsing'],
+  documents: ['records/documents'],
+  other: ['records/other'],
+} as const satisfies Readonly<Record<string, readonly string[]>>;
 export type ReadSource = keyof typeof SOURCES;
 
 export type ReadRequest =
@@ -80,7 +86,7 @@ export function readRequest(command: ReadCommand, payload: Readonly<Record<strin
 export function readArguments(request: ReadRequest): string[] {
   if (request.command === 'show') return ['--id-stdin'];
   if (request.source !== undefined && !isSource(request.source)) throw new Error('invalid source');
-  const source = request.source === undefined ? [] : [`--source=${SOURCES[request.source]}`];
+  const source = request.source === undefined ? [] : SOURCES[request.source].map(name => `--source=${name}`);
   if (request.command === 'search') {
     for (const date of [request.from, request.until]) if (date !== undefined && !instant(date)) throw new Error('invalid date');
     return ['--query-stdin', `--limit=${SEARCH_LIMIT}`, `--sort=${request.newest === true ? 'newest' : 'best'}`, ...source,
@@ -111,28 +117,37 @@ function listed(value: unknown) {
   if (typeof value !== 'object' || value === null) return undefined;
   const item = value as Record<string, unknown>;
   if (typeof item.itemId !== 'string' || typeof item.source !== 'string') return undefined;
-  const source = (Object.keys(SOURCES) as ReadSource[]).find(name => SOURCES[name] === item.source) ?? 'other';
+  const source = (Object.keys(SOURCES) as ReadSource[]).find(name => (SOURCES[name] as readonly string[]).includes(item.source as string)) ?? 'other';
   const date = instant(item.itemDate) ? item.itemDate : null;
   const title = clean(item.title).replace(/\s+/gu, ' ').trim();
   return {
     itemId: item.itemId,
+    // The name of the title line in the item's text. It belongs to the CLI's source: `contacts` stands for two of them.
+    label: Object.hasOwn(TITLE_LABELS, item.source) ? TITLE_LABELS[item.source]! : 'Title',
     title,
     source,
     date,
     // A calendar file is ONE item, dated by its earliest event (accepted for v0.2). An all-day event is stored as
     // midnight UTC and nothing marks it; in local time it would move to the day before in half of the world, so a
-    // calendar date at exactly midnight UTC keeps its day.
-    wholeDay: source === 'calendar' && date !== null && date.endsWith('T00:00:00.000Z'),
+    // calendar date at exactly midnight UTC keeps its day. The newer types say it themselves (A-72).
+    wholeDay: date !== null && (item.wholeDay === true || (source === 'calendar' && date.endsWith('T00:00:00.000Z'))),
     importedAt: instant(item.importedAt) ? item.importedAt : null,
   };
 }
 
-const TITLE_LABELS: Readonly<Record<string, string>> = { mail: 'Subject', calendar: 'Calendar', contacts: 'Contact', other: 'Title' };
+const TITLE_LABELS: Readonly<Record<string, string>> = {
+  'google-takeout/mail': 'Subject', 'google-takeout/calendar': 'Calendar', 'google-takeout/contacts': 'Contact',
+};
+/** The date line of the newer types: always the second line, or the first one after the title was removed. */
+const DATE_LINE = /^Date: \d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\dZ)?$/u;
 
-/** Without the lines that the reader's heading shows already: the title, and the date of a mail (which is in UTC here). */
+/** Without the lines that the reader's heading shows already: the title, and the date of a mail or a newer type (which is in UTC here). */
 function readerText(item: NonNullable<ReturnType<typeof listed>>, value: unknown): string {
   const lines = clean(value).split('\n');
-  if (item.title && lines[0]?.trimEnd() === `${TITLE_LABELS[item.source]}: ${item.title}`) lines.shift();
+  if (item.title && lines[0]?.trimEnd() === `${item.label}: ${item.title}`) {
+    lines.shift();
+    if (item.label === 'Title' && item.date !== null && DATE_LINE.test(lines[0] ?? '')) lines.shift();
+  }
   if (item.source === 'mail' && item.date !== null) {
     const end = lines.indexOf('');
     const at = lines.findIndex(line => line.startsWith('Date: ') && Date.parse(line.slice(6)) === Date.parse(item.date!));
@@ -152,10 +167,11 @@ const TIMELINE_SNIPPET_CHARS = 200;
 function preview(item: NonNullable<ReturnType<typeof listed>>, text: string): string {
   const cut = text.startsWith('... ');
   let rest = cut ? text.slice(4) : text;
-  const first = `${TITLE_LABELS[item.source]}: ${item.title}`;
+  const first = `${item.label}: ${item.title}`;
   if (item.source === 'calendar') rest = withoutStamps(rest, cut);
   const titled = item.title !== '' && rest.startsWith(first);
   if (titled) rest = rest.slice(first.length).trim();
+  if (titled && item.label === 'Title') return rest.replace(/^Date: \d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\dZ)?(?: |$)/u, '');
   if (item.source === 'mail') return mailPreview(item, rest, first, cut);
   return cut && !titled ? `... ${rest}` : rest;
 }
@@ -211,7 +227,8 @@ function listedAll(command: ReadCommand, values: unknown) {
     let snippet = clean((value as Record<string, unknown>).snippet).replace(/\s+/gu, ' ').trim();
     // The timeline cuts at 200 characters, often inside a word.
     if (command === 'timeline' && [...snippet].length >= TIMELINE_SNIPPET_CHARS - 1) snippet = snippet.replace(/ \S*$/u, ' ...');
-    items.push({ ...item, snippet: command === 'timeline' && item.source === 'mail' ? snippet : preview(item, snippet) });
+    const { label: _label, ...shown } = item;
+    items.push({ ...shown, snippet: command === 'timeline' && item.source === 'mail' ? snippet : preview(item, snippet) });
   }
   return items;
 }
@@ -241,7 +258,8 @@ export function readAnswer(request: ReadRequest, result: ChildResult): ReadAnswe
   if (code === undefined && request.command === 'show') {
     const item = listed(json);
     if (item !== undefined && (typeof json.text === 'string' || json.text === null)) {
-      return { status: 200, body: { ok: true, item: { ...item, text: readerText(item, json.text), truncated: json.truncated === true } } };
+      const { label: _label, ...shown } = item;
+      return { status: 200, body: { ok: true, item: { ...shown, text: readerText(item, json.text), truncated: json.truncated === true } } };
     }
   } else if (code === undefined) {
     const items = listedAll(request.command, request.command === 'search' ? json.results : json.items);

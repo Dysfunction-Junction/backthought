@@ -36,6 +36,13 @@ export const DEFAULT_SENSITIVITY_BY_SOURCE: Readonly<Record<string, SensitivityT
   'google-takeout/contacts': 'personal',
   'google-takeout/calendar': 'personal',
   'google-takeout/mail': 'personal',
+  'records/messages': 'personal',
+  'records/calls': 'personal',
+  'records/notes': 'personal',
+  'records/browsing': 'personal',
+  'records/contacts': 'personal',
+  'records/documents': 'personal',
+  'records/other': 'personal',
 });
 
 export function defaultSensitivityForSource(source: string): SensitivityTier {
