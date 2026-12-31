@@ -743,6 +743,36 @@ test('lock screen: a new vault beside the first one, and back again', async t =>
   assertQuiet(page);
 });
 
+test('lock screen: a late answer about another vault changes nothing, and the buttons come back', async t => {
+  const first = join(dir, 'late-first');
+  const second = join(dir, 'late-second');
+  for (const home of [first, second]) cpSync(join(dir, 'vault'), home, { recursive: true });
+  writeHomePointer(first, env); // the temporary user folder of this test
+  const { page } = await start(t, { vault: undefined });
+  const disabled = () => page.js("['other-open', 'other-new', 'unlock'].map(id => document.getElementById(id).disabled)");
+  await page.hold('/api/state', 'state');
+  await page.click('#other-vault summary');
+  await page.waits('state');
+  await page.js("document.getElementById('other-path').focus()");
+  await page.type(second);
+  await page.hold('/api/vault/use', 'use');
+  await page.click('#other-open');
+  await page.waits('use');
+  assert.deepEqual(await disabled(), [true, true, true]);
+  // Another tab changes the vault before this answer arrives. The success is then about a vault that is not in use.
+  await page.js("new BroadcastChannel('backthought').postMessage('locked')");
+  await sleep(200);
+  await page.release('use');
+  assert.deepEqual(await disabled(), [false, false, false]);
+  assert.doesNotMatch(await page.text('#gate-text'), /late-second/u);
+  await page.release('state');
+  assert.equal(await page.text('#other-current'), '');
+  await page.click('#other-vault summary');
+  await page.until("document.getElementById('other-current').textContent !== ''", 'the folder now');
+  assert.ok((await page.text('#other-current')).includes(second), 'what the server uses now');
+  assertQuiet(page);
+});
+
 test('import status: when there is no import any more, the questions stop', async t => {
   const { page } = await unlocked(t, { hold: true });
   await startImport(page, 'later.zip');

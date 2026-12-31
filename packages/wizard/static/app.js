@@ -165,7 +165,13 @@ async function unlock(event) {
 }
 
 /** Forget what was typed for another vault. */
+/** Grows with each start, change and close of the panel: an answer from before is about another vault. */
+let otherRun = 0;
+const otherButtons = () => ['other-open', 'other-new', 'unlock'].map($);
+
 function closeOther() {
+  otherRun++;
+  for (const button of otherButtons()) button.disabled = false;
   $('other-vault').open = false;
   $('other-form').reset();
   $('other-cloud').hidden = true;
@@ -174,8 +180,9 @@ function closeOther() {
 
 async function openOther() {
   if (!$('other-vault').open) return;
+  const run = ++otherRun;
   const state = await session.vaultFolder();
-  if (!state.ok || !$('other-vault').open) return;
+  if (!state.ok || run !== otherRun) return;
   for (const id of ['other-path', 'other-open', 'other-new']) $(id).disabled = state.explicitOverride;
   $('other-current').textContent = state.explicitOverride
     ? 'BackThought was started for one folder only. To use another vault, close it and open it the usual way.'
@@ -185,11 +192,15 @@ async function openOther() {
 async function useOther(event) {
   event.preventDefault();
   const mode = event.submitter?.value === 'new' ? 'new' : 'open';
-  const buttons = [$('other-open'), $('other-new'), $('unlock')];
+  otherRun++;
+  const buttons = otherButtons();
   for (const button of buttons) button.disabled = true;
   $('other-error').textContent = '';
   const result = await session.useVault({ mode, path: $('other-path').value, acknowledgeCloudSync: $('other-cloud-ok').checked });
-  if (result.ignore) return;
+  if (result.ignore) {
+    closeOther(); // another tab changed the vault meanwhile
+    return;
+  }
   for (const button of buttons) button.disabled = false;
   if (!result.ok) {
     if (result.needsCloudAck) $('other-cloud').hidden = false;

@@ -34,7 +34,7 @@ import {
   STEP4_UNKNOWN_DISK_WARNING, STEP6_STALE_COPY_WARNING,
 } from './copy-text.ts';
 import { checkImportPath, validateRawImportPath } from './import-path.ts';
-import { checkOtherVault } from './other-vault.ts';
+import { checkOtherVault, overlaps, samePlace } from './other-vault.ts';
 import { DEFAULT_IDLE_WIPE_MS, PassphraseHolder } from './passphrase.ts';
 import {
   defaultHomePath, HomePointerError, inspectHomePointer, normalizeCandidateHomePath, writeHomePointer,
@@ -365,11 +365,20 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
    * until the recovery key of the other vault is confirmed, so an unfinished setup never hides a working vault.
    */
   let earlierHome: string | undefined;
-  /** Before the progress is saved: from the next start on, BackThought opens `home`. Throws a `HomePointerError`. */
-  const rememberHome = (home: string): void => {
-    if (earlierHome === undefined || explicitOverride) return;
-    writeHomePointer(home, env, process.platform);
+  /** From the next start on, BackThought opens `home`. Writes nothing when that is so already. Throws a `HomePointerError`. */
+  const savePointer = (home: string, options: { replaceInvalidRegular?: boolean } = {}): void => {
+    const saved = inspectHomePointer(env);
+    if (saved.status !== 'valid' || saved.home !== home) writeHomePointer(home, env, process.platform, options);
     pointerState = { status: 'valid', home };
+  };
+  /**
+   * The recovery key of `home` is confirmed, and its progress is saved. That order matters: the saved home must never
+   * name a vault that is not finished. When this throws, the person can confirm again, or open `home` later.
+   */
+  const rememberHome = (home: string): void => {
+    if (earlierHome === undefined) return;
+    if (!explicitOverride) savePointer(home);
+    earlierHome = undefined;
   };
 
   let lastCheckTier: HardwareTier | undefined;
@@ -687,6 +696,11 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       });
       return;
     }
+    const back = earlierHome !== undefined && samePlace(normalized, earlierHome);
+    if (earlierHome !== undefined && !back && overlaps(normalized, earlierHome)) {
+      sendJson(response, 200, { ok: false, error: 'A new vault cannot be inside your first vault, or around it. Choose another folder.' });
+      return;
+    }
     const provider = detectCloudSync(normalized, env);
     if (provider !== null && payload.acknowledgeCloudSync !== true) {
       sendJson(response, 200, {
@@ -729,13 +743,9 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         ...(existing.progress.step4Skipped ? { step4Skipped: true } : {}),
         ...(existing.progress.step6Skipped ? { step6Skipped: true } : {}),
       });
-      if (normalized === earlierHome) earlierHome = undefined; // back to the first vault
       const usable = existing.vaultExists && existing.progress.recoveryKeyConfirmed;
-      if (!explicitOverride && (earlierHome === undefined || usable)) {
-        writeHomePointer(normalized, env, process.platform, {
-          replaceInvalidRegular: payload.replaceInvalidPointer === true,
-        });
-        pointerState = { status: 'valid', home: normalized };
+      if (!explicitOverride && (earlierHome === undefined || usable || back)) {
+        savePointer(normalized, { replaceInvalidRegular: payload.replaceInvalidPointer === true });
         earlierHome = undefined;
       }
       if (activeHome !== normalized) {
@@ -840,12 +850,11 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     try {
-      rememberHome(activeHome);
       writeWizardProgress(activeHome, Math.max(derived.progress.completedStep, 3), true, {
         ...(derived.progress.step4Skipped ? { step4Skipped: true } : {}),
         ...(derived.progress.step6Skipped ? { step6Skipped: true } : {}),
       });
-      earlierHome = undefined;
+      rememberHome(activeHome);
     } catch {
       sendJson(response, 200, { ok: false, error: 'Could not save confirmation progress. Try confirming again.' });
       return;
@@ -884,12 +893,11 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       if (result.code === 0 && body?.ok === true && activeHome === targetHome) {
         const derived = deriveWizardState(targetHome);
         try {
-          rememberHome(targetHome);
           writeWizardProgress(targetHome, Math.max(derived.progress.completedStep, 3), true, {
             ...(derived.progress.step4Skipped ? { step4Skipped: true } : {}),
             ...(derived.progress.step6Skipped ? { step6Skipped: true } : {}),
           });
-          earlierHome = undefined;
+          rememberHome(targetHome);
         } catch {
           sendJson(response, 200, { ok: false, error: 'Could not save confirmation progress. Try confirming again.' });
           return;
@@ -1100,7 +1108,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
     let home = earlierHome;
     if (mode !== 'back') {
-      const checked = checkOtherVault(mode, payload.path, current);
+      const checked = checkOtherVault(mode, payload.path, current, earlierHome);
       if ('error' in checked) return refuse(checked.error);
       home = checked.home;
       const provider = detectCloudSync(home, env);
@@ -1116,8 +1124,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       cleanWizardTempFiles(home);
       const first = earlierHome ?? current;
       if (deriveWizardState(home).stepsUnlocked) {
-        writeHomePointer(home, env, process.platform);
-        pointerState = { status: 'valid', home };
+        savePointer(home);
         earlierHome = undefined;
       } else earlierHome = home === first ? undefined : first;
     } catch (error) {
@@ -1126,7 +1133,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     // Nothing of the vault that was in use stays in memory.
     passphrase.wipe();
     wipePendingRecovery();
-    unlockFailures = 0;
+    // `unlockFailures` stays: otherwise a change to another vault and back would end the waiting time.
     rekeyOutcomeUnknown = false;
     activeImport = undefined;
     activeHome = home;

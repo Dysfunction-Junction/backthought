@@ -92,6 +92,7 @@ test('the level of a line can raise the level of its item, and never lower it', 
     assert.deepEqual(await titles([...argv, '--hide-sensitive', '--source', 'records/calls']), [[], false], 'nothing hidden behind this filter');
   }
   assert.deepEqual(await titles(['search', 'nothingelse', '--hide-sensitive']), [[], false]);
+  assert.deepEqual(await titles(['timeline', '--hide-sensitive']), [[], false], 'the hidden ones have no date, so showing them would add nothing here');
   const levels = {};
   const replay = openVaultReplay(join(h.vault, 'vault'), { recoveryKey: decodeRecoveryKey(h.recoveryKey) });
   try {

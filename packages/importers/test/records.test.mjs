@@ -150,6 +150,23 @@ test('the text: header lines are one line without control characters, so a value
   assert.equal(textOf(record({ title: '\ud83d', text: 'x' })), 'Title: \ufffd\n\nx', 'half a character');
 });
 
+test('the kept pieces of a line are wiped when the file fails', async t => {
+  const copies = [];
+  const from = Buffer.from;
+  t.after(() => { Buffer.from = from; });
+  const failing = { ...entry(Buffer.alloc(0)), open: () => Readable.from((function* parts() {
+    yield from.call(Buffer, '{"v":1,"id":"n:1","text":"velmoquist');
+    Buffer.from = (...args) => { const copy = from.apply(Buffer, args); copies.push(copy); return copy; };
+    yield from.call(Buffer, ' velmoquist');
+    yield from.call(Buffer, ' velmoquist');
+    throw new Error('TEST ONLY damaged');
+  })()) };
+  await assert.rejects(async () => { for await (const _item of recordsImporter('notes').split(failing)); }, /TEST ONLY damaged/u);
+  Buffer.from = from;
+  assert.ok(copies.length > 0, 'the test saw the copies');
+  for (const copy of copies) assert.ok(copy.every(byte => byte === 0));
+});
+
 test('an item that is not read is wiped when the split stops', async () => {
   const data = Buffer.from(JSON.stringify(record()), 'utf8');
   let bytes;

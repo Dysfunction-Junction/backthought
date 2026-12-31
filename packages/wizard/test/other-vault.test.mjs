@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
@@ -136,12 +136,17 @@ it('refuses folders that must stay as they are, and changes nothing then', async
   const full = join(dir, 'full');
   mkdirSync(full);
   writeFileSync(join(full, 'letter.txt'), 'TEST ONLY');
+  const odd = join(dir, 'odd'); // the names of setup files, and other things behind them
+  mkdirSync(join(odd, 'settings.json'), { recursive: true });
+  const oddLink = join(dir, 'odd-link');
+  mkdirSync(oddLink);
+  symlinkSync(full, join(oddLink, 'wizard-state.json'), 'junction');
   const link = join(dir, 'link');
   symlinkSync(full, link, 'junction');
   const before = everyFile(dir);
   const cases = [
     ['new', full, /not empty/u], ['new', first, /using now/u], ['new', join(first, 'inside'), /inside the vault/u], ['new', dir, /around it/u],
-    ['new', link, /through a link/u], ['new', join(link, 'deeper'), /through a link/u], ['new', join(full, 'letter.txt'), /is a file/u],
+    ['new', odd, /not empty/u], ['new', oddLink, /not empty/u], ['new', link, /through a link/u], ['new', join(link, 'deeper'), /through a link/u], ['new', join(full, 'letter.txt'), /is a file/u],
     ['open', full, /no BackThought vault/u], ['open', join(dir, 'missing'), /no BackThought vault/u], ['open', first, /using now/u],
     ['open', 'relative', /full path/u], ['open', '', /full path/u], ['open', undefined, /full path/u], ['new', '//server/share/x', /full path/u],
     ['new', 'a\nb', /full path/u], ['delete', full, /Choose what to do/u],
@@ -155,6 +160,77 @@ it('refuses folders that must stay as they are, and changes nothing then', async
   assert.equal(existsSync(join(dir, 'missing')), false);
   assert.equal((await app.post('/api/state')).home, first);
   assert.equal(readHomePointer(env), first);
+});
+
+it('while another vault is unfinished, the first one stays protected, also in step 2 of the setup', async t => {
+  const { dir, env, first } = folders(t);
+  mkdirSync(join(first, 'vault'), { recursive: true });
+  writeFileSync(join(first, 'vault', 'VAULT.json'), '{}');
+  writeHomePointer(first, env);
+  const saved = () => { const { ino, mtimeMs } = statSync(pointerPath(env), { bigint: false }); return [ino, mtimeMs]; };
+  const app = await open(t, { env, cliEntry: FAKE_CLI });
+  const other = join(dir, 'other');
+  const yes = { acknowledgeCloudSync: true };
+  assert.equal((await app.use('new', other, yes)).ok, true);
+  const [before, pointer] = [everyFile(first), saved()];
+  for (const path of [join(first, 'sub'), dir]) {
+    assert.match((await app.use('new', path, yes)).error, /inside the vault|around it/u, path);
+    assert.match((await app.post('/api/step/2', { path, ...yes })).error, /inside your first vault/u, path);
+  }
+  assert.equal(existsSync(join(first, 'sub')), false);
+  assert.deepEqual(everyFile(first), before);
+  assert.equal((await app.post('/api/state')).home, other);
+  // The saved home names the first vault already, so the way back does not depend on writing it again.
+  assert.equal((await app.use('back')).ok, true);
+  assert.deepEqual(saved(), pointer);
+});
+
+for (const way of ['groups', 'full key']) {
+  it(`the saved home changes after the progress, and a failure can be tried again (${way})`, async t => {
+    const { dir, env, first } = folders(t);
+    const app = await open(t, { env });
+    await app.post('/api/step/2', { path: first, acknowledgeCloudSync: true });
+    await setUp(app.post, PASS);
+    const other = join(dir, 'other');
+    await app.use('new', other, { acknowledgeCloudSync: true });
+    const { answers, recoveryKey } = await setUp(app.post, OTHER_PASS, false);
+    const confirm = () => (way === 'groups' ? app.post('/api/step/3/confirm-groups', { answers }) : app.post('/api/step/3/verify-recovery', { recoveryKey }));
+    /** A folder with something in it stands where the file should go, so saving the file fails. */
+    const blocked = async (file, work) => {
+      renameSync(file, `${file}.kept`);
+      mkdirSync(join(file, 'x'), { recursive: true });
+      try { await work(); } finally {
+        rmSync(file, { recursive: true });
+        renameSync(`${file}.kept`, file);
+      }
+    };
+    await blocked(join(other, 'wizard-state.json'), async () => assert.match((await confirm()).error, /Try confirming again/u));
+    assert.equal(readHomePointer(env), first, 'the progress was not saved');
+    await blocked(pointerPath(env), async () => assert.match((await confirm()).error, /Try confirming again/u));
+    assert.equal(readHomePointer(env), first);
+    assert.equal((await app.post('/api/state')).earlierHome, first);
+    assert.equal((await confirm()).ok, true);
+    assert.equal(readHomePointer(env), other);
+    assert.equal((await app.post('/api/state')).earlierHome, null);
+  });
+}
+
+it('a change to another vault and back does not end the waiting time after a wrong passphrase', async t => {
+  const { dir, env, first } = folders(t);
+  const app = await open(t, { env, unlockBackoffBaseMs: 4000 });
+  const yes = { acknowledgeCloudSync: true };
+  await app.post('/api/step/2', { path: first, ...yes });
+  await setUp(app.post, PASS);
+  const other = join(dir, 'other');
+  await app.use('new', other, yes);
+  await setUp(app.post, OTHER_PASS);
+  assert.equal((await app.use('open', first, yes)).ok, true);
+  assert.equal((await app.post('/api/unlock', { passphrase: OTHER_PASS })).code, 'wrong_passphrase');
+  assert.equal((await app.use('open', other, yes)).ok, true);
+  assert.equal((await app.use('open', first, yes)).ok, true);
+  const start = performance.now();
+  assert.equal((await app.post('/api/unlock', { passphrase: PASS })).ok, true);
+  assert.ok(performance.now() - start >= 3900);
 });
 
 it('asks before a folder that a cloud program copies, and refuses while BackThought was started for one folder', async t => {

@@ -76,6 +76,7 @@ declare module 'node:fs' {
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export interface Dirent {
     readonly name: string;
+    isFile(): boolean;
   }
   export interface Dir {
     readSync(): Dirent | null;

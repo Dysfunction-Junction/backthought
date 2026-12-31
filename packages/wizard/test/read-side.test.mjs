@@ -110,6 +110,8 @@ it('A-72: one filter can stand for several sources, and the newer types show the
     ['contacts', 'records/contacts'], ['documents', 'records/documents'], ['other', 'records/other'], ['other', 'something/new']]) {
     const day = { source, title: 'Tiles', itemDate: '2024-03-10T12:00:00.000Z', wholeDay: true };
     const listed = readAnswer(search, done({ results: [item({ ...day, snippet: 'Title: Tiles Date: 2024-03-10 Sage green wins.' })] })).body.items[0];
+    const undated = { source, title: 'Tiles', itemDate: null, snippet: 'Title: Tiles Date: 2024-03-10 is in the text.' };
+    assert.equal(readAnswer(search, done({ results: [item(undated)] })).body.items[0].snippet, 'Date: 2024-03-10 is in the text.');
     assert.deepEqual([listed.source, listed.title, listed.wholeDay, listed.snippet], [name, 'Tiles', true, 'Sage green wins.'], source);
     assert.equal('label' in listed, false);
     const shown = readAnswer({ command: 'show', itemId: 'x' }, done(item({ ...day, text: 'Title: Tiles\nDate: 2024-03-10\nPeople: Nora\n\nSage green wins.' }))).body.item;

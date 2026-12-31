@@ -116,25 +116,29 @@ async function* lines(entry: ArchiveEntry, limit: number): AsyncGenerator<{ line
     size = 0;
     return { ...(line !== undefined ? { line } : {}), bytes };
   };
-  for await (const raw of entry.open()) {
-    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array);
-    let start = 0;
-    for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
-      yield take(chunk.subarray(start, end));
-      start = end + 1;
-    }
-    const rest = chunk.length - start;
-    if (rest > 0) {
-      if (size + rest <= limit) {
-        parts.push(Buffer.from(chunk.subarray(start)));
-      } else {
-        for (const part of parts) part.fill(0); // too long: only count the rest of it
-        parts = [];
+  try {
+    for await (const raw of entry.open()) {
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw as Uint8Array);
+      let start = 0;
+      for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
+        yield take(chunk.subarray(start, end));
+        start = end + 1;
       }
-      size += rest;
+      const rest = chunk.length - start;
+      if (rest > 0) {
+        if (size + rest <= limit) {
+          parts.push(Buffer.from(chunk.subarray(start)));
+        } else {
+          for (const part of parts) part.fill(0); // too long: only count the rest of it
+          parts = [];
+        }
+        size += rest;
+      }
     }
+    if (size > 0) yield take(Buffer.alloc(0)); // the last line may have no line end
+  } finally {
+    for (const part of parts) part.fill(0); // the file failed, or the reader stopped
   }
-  if (size > 0) yield take(Buffer.alloc(0)); // the last line may have no line end
 }
 
 export function recordsSourceId(category: RecordCategory): string {

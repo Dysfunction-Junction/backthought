@@ -113,6 +113,7 @@ export function hidesSensitive(db: SqlDriver, options: SearchOptions | TimelineO
     ['i.tier =', search.tier],
   ]);
   sql.push(`i.sensitivity IN ${SENSITIVE}`);
+  if (query === undefined && !(options as TimelineOptions).undated) sql.push('i.source_at IS NOT NULL'); // = `timeline`
   if (query === undefined) return db.prepare(`SELECT 1 FROM items i WHERE ${sql.join(' AND ')} LIMIT 1`).get(...values) !== undefined;
   const expression = search.fts ? query : plainQuery(db, query);
   if (!query.trim() || expression === undefined) return false;

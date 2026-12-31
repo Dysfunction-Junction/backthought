@@ -173,7 +173,8 @@ function preview(item: NonNullable<ReturnType<typeof listed>>, text: string): st
   if (item.source === 'calendar') rest = withoutStamps(rest, cut);
   const titled = item.title !== '' && rest.startsWith(first);
   if (titled) rest = rest.slice(first.length).trim();
-  if (titled && item.label === 'Title') return rest.replace(/^Date: \d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\dZ)?(?: |$)/u, '');
+  // Without a date of its own, such words are the person's text (= `readerText`).
+  if (titled && item.label === 'Title') return item.date === null ? rest : rest.replace(/^Date: \d{4}-\d\d-\d\d(?:T\d\d:\d\d:\d\dZ)?(?: |$)/u, '');
   if (item.source === 'mail') return mailPreview(item, rest, first, cut);
   return cut && !titled ? `... ${rest}` : rest;
 }

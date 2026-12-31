@@ -166,6 +166,8 @@ You can write a converter for any other app. It makes one `.zip` file that BackT
 - The category is one of `messages`, `calls`, `notes`, `browsing`, `contacts`, `documents`, `other`.
 - Each file is UTF-8 text with one JSON object on each line. A line ends with a line feed (LF) and has at most
   8 MiB. One line is one item. There are no empty lines.
+  Windows line ends (CR LF) work too; the CR then belongs to the line, so the same file with other line ends gives
+  other items.
 
 | Field | Required | Value |
 |---|---|---|
