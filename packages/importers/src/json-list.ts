@@ -284,14 +284,12 @@ export class ElementGroups {
   }
 }
 
-/** `{<head>"<list>":[<elements>]}` from original bytes. `elements` are wiped. */
-export function joinElements(head: readonly (readonly [string, Buffer])[], list: string, elements: Buffer): Buffer {
-  const parts: Buffer[] = [Buffer.from('{')];
-  for (const [name, bytes] of head) parts.push(Buffer.from(`${JSON.stringify(name)}:`), bytes, Buffer.from(','));
-  parts.push(Buffer.from(`${JSON.stringify(list)}:[`), elements, Buffer.from(']}'));
-  const all = Buffer.concat(parts);
-  elements.fill(0);
-  return all;
+/** `{<head>"<list>":[<elements>]}` from original bytes, in parts that the reader of the item may wipe. No copy of `elements`. */
+export function listParts(head: readonly (readonly [string, Buffer])[], list: string, elements: Buffer): Buffer[] {
+  const start: Buffer[] = [Buffer.from('{')];
+  for (const [name, bytes] of head) start.push(Buffer.from(`${JSON.stringify(name)}:`), bytes, Buffer.from(','));
+  start.push(Buffer.from(`${JSON.stringify(list)}:[`));
+  return [Buffer.concat(start), elements, Buffer.from(']}')];
 }
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];

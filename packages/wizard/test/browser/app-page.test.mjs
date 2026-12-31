@@ -647,7 +647,8 @@ test('sensitive records are hidden until the person shows them, and hidden again
   const { page } = await unlocked(t);
   const zip = join(dir, 'levels.zip');
   await writeZipArchive(zip, [{ path: 'backthought-records/v1/notes/a.jsonl', data: Buffer.from(['personal', 'secret', 'child', 'clinical'].map(sensitivity =>
-    JSON.stringify({ v: 1, id: sensitivity, title: `Note ${sensitivity}`, time: '2025-02-03', text: 'velmoridge', sensitivity })).join('\n')) }]);
+    JSON.stringify({ v: 1, id: sensitivity, title: `Note ${sensitivity}`, time: '2025-02-03', text: 'velmoridge', sensitivity }))
+    .concat(JSON.stringify({ v: 1, id: 'undated', title: 'Note undated', text: 'quarnell', sensitivity: 'secret' })).join('\n')) }]);
   await page.go('import');
   await page.source('backthought-records');
   await page.js("document.getElementById('import-path').focus()");
@@ -673,6 +674,16 @@ test('sensitive records are hidden until the person shows them, and hidden again
   await page.searched();
   assert.deepEqual((await page.titles()).sort(), all);
   assert.equal(await page.shows('#search-hidden'), false);
+  // An open item closes at once. This one has no date, so no list would show that it is gone.
+  await page.search('quarnell');
+  await page.openItem('Note undated');
+  assert.match(await page.text('#reader'), /quarnell/u);
+  await page.click('#hide-sensitive');
+  assert.doesNotMatch(await page.text('#reader'), /quarnell|undated/u);
+  await page.searched();
+  assert.deepEqual(await hidden(), ['true', []]);
+  await page.click('#hide-sensitive');
+  await page.searched();
   await page.click('#lock');
   await page.unlock(DEMO_PASSPHRASE);
   await page.search('velmoridge');

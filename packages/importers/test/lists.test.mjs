@@ -91,6 +91,20 @@ test('Chrome history: one item for each UTC day with its original entries, and n
   assert.match(items.find(item => item.path === 'undated').text, /^Title: Web history without a date\n\nNo time/u);
 });
 
+test('an item that nobody reads is wiped, and one that is read belongs to the reader', async () => {
+  const raw = { 'Browser History': [visit('2024-03-05T10:00:00Z', 'One'), visit('2024-03-04T10:00:00Z', 'Two')] };
+  const items = chromeImporter.split(file(HISTORY, raw))[Symbol.asyncIterator]();
+  const { value: read } = await items.next();
+  const parts = [];
+  for await (const part of read.bytes) parts.push(part);
+  assert.match(Buffer.concat(parts).toString(), /One/u, 'not wiped after it was read');
+  const { value: left } = await items.next();
+  const iterator = left.bytes[Symbol.asyncIterator]();
+  await iterator.next();
+  await items.return();
+  assert.equal(left.bytes.destroyed, true);
+});
+
 test('Chrome history: damage, a long entry and a missing list are errors, and the rest arrives', async () => {
   const good = JSON.stringify(visit('2024-03-05T10:00:00Z', 'Good'));
   const cut = await split(chromeImporter, file(HISTORY, `{"Browser History":[${good},{"title":"\u0001"},${JSON.stringify({ title: 'x'.repeat(3000) })},${good.replace('Good', 'Also')},{"tit`), 2000);
@@ -149,6 +163,16 @@ test('Facebook: a damaged file does not hide the other files of its chat, and go
   assert.deepEqual(codes, ['LIST_BROKEN']);
   assert.equal(items.length, 2);
   assert.match(items.map(item => item.text).join('\n'), /café and €[^]*café$/u);
+});
+
+test('Facebook: a damaged title or list of people is left out, and the chat stays readable', async () => {
+  const good = JSON.stringify(thread([message('2024-04-02T10:00:00Z', 'Ola Example', { content: 'still here' })]));
+  for (const bad of ['"\\x"', '{"a" 1}', '"\u0001"', 'tru']) {
+    const { items, codes } = await split(facebookImporter, file(`${FB}/message_1.json`, good.replace(/"title":"[^"]*"/u, `"title":${bad}`)));
+    assert.deepEqual(codes, []);
+    assert.match(items[0].text, /^Title: Zoë Testperson, Ola Example, April 2024\n[^]*still here$/u, bad);
+    JSON.parse(items[0].bytes);
+  }
 });
 
 const note = async (text, path = 'My notes/Garden plan.md') => (await split(markdownImporter, file(path, text))).items[0];

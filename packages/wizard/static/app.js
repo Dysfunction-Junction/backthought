@@ -233,7 +233,12 @@ function closeReaderIfGone() {
   const holds = view === 'search' ? found?.items || !found ? listHolds(found?.items ?? []) : null
     : view === 'timeline' && timeline.ready ? timelineHolds() : null;
   if (holds === null || !changed.delete(view) || openId === null || holds) return;
+  closeReader();
+}
+
+function closeReader() {
   forgetOpen();
+  markOpen();
   reader.empty();
   if ($('shell').classList.contains('reading')) {
     listScroll = 0; // another list
@@ -611,6 +616,8 @@ $('other-form').addEventListener('submit', event => { void useOther(event); });
 $('import-source').addEventListener('change', showSource);
 $('hide-sensitive').addEventListener('click', () => {
   hideSensitive(!hidesSensitive());
+  // Nothing in the page says whether the open item is sensitive, so it closes at once, also when the lists fail to load.
+  if (hidesSensitive()) closeReader();
   newLists();
 });
 $('import-form').addEventListener('submit', event => { void startImport(event); });

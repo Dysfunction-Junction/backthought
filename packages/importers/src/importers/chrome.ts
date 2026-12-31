@@ -6,7 +6,7 @@
 import type { Buffer } from 'node:buffer';
 import type { ArchiveEntry, Importer, RawItem, SplitOptions } from '../types.js';
 import { cutLine, dayTimestamp, describeText } from '../describe.js';
-import { dayInWords, instantOf, joinElements } from '../json-list.js';
+import { dayInWords, instantOf, listParts } from '../json-list.js';
 import { arrayElements, numberOf, objectFields, stringOf } from '../json-scan.js';
 import type { JsonSpan } from '../json-scan.js';
 import { splitGrouped } from './grouped.js';
@@ -61,7 +61,7 @@ export const chromeImporter: Importer = {
     timeOf: element => timeOf(element),
     keyLength: 10,
     itemOf: ({ key, part, elements }) => ({
-      bytes: joinElements([], LIST, elements),
+      parts: listParts([], LIST, elements),
       path: part === 1 ? key : `${key}/${part}`,
       ...(key !== 'undated' ? { sourceTs: dayTimestamp(key) } : {}),
     }),

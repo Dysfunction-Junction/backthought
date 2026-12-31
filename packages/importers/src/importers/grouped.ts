@@ -3,17 +3,35 @@
  * What the importers of long lists share (A-77): the list of a file, grouped by day or month, as items. An element that
  * cannot be stored is counted as an error and the import goes on. A message never quotes an element.
  */
-import { Buffer, isUtf8 } from 'node:buffer';
+import { isUtf8 } from 'node:buffer';
+import type { Buffer } from 'node:buffer';
+import { Readable } from 'node:stream';
 import type { ArchiveEntry, ItemErrorCode, RawItem, SplitOptions } from '../types.js';
 import { DEFAULT_MAX_ITEM_BYTES } from '../defaults.js';
 import { ElementGroups, readJsonList } from '../json-list.js';
 import type { ElementGroup } from '../json-list.js';
 import { isJsonValue } from '../json-scan.js';
-import { ownedCopyStream } from './calendar.js';
 import { ItemSkipError } from './errors.js';
 
-/** The longest list element: its item must stay inside the 8 MiB that the search text is made from. */
-export const MAX_ELEMENT_BYTES = 4 * 1024 * 1024;
+/** The longest list element. The search text of an item ends at 1 MiB too, and larger ones cost much memory on Linux. */
+export const MAX_ELEMENT_BYTES = 1024 * 1024;
+
+/** `parts` as a stream that owns each of them until it is read. Destroyed before that, it wipes the rest. */
+function ownedStream(parts: readonly Buffer[]): Readable {
+  let next = 0;
+  return new Readable({
+    objectMode: true,
+    highWaterMark: 1,
+    read() {
+      this.push(next < parts.length ? parts[next++]! : null);
+    },
+    destroy(error, callback) {
+      const waiting = this.readableEnded ? 0 : this.readableLength; // pushed, and not read by anyone
+      for (const part of parts.slice(Math.max(0, next - waiting))) part.fill(0);
+      callback(error);
+    },
+  });
+}
 
 export interface GroupedSource {
   readonly source: string;
@@ -24,8 +42,8 @@ export interface GroupedSource {
   timeOf(element: Buffer): string | undefined;
   /** How much of the time names the group: 10 characters for a day, 7 for a month. Without a time it is `undated`. */
   readonly keyLength: number;
-  /** The item of one group. It owns `group.elements` and wipes them. */
-  itemOf(group: ElementGroup): { bytes: Buffer; path: string; sourceTs?: string };
+  /** The item of one group, as buffers that the pipeline wipes (R31-9). */
+  itemOf(group: ElementGroup): { parts: Buffer[]; path: string; sourceTs?: string };
 }
 
 /** `files`: the parts of one list, in order. One broken part does not hide the next one. */
@@ -42,8 +60,8 @@ export async function* splitGrouped(files: readonly ArchiveEntry[], source: Grou
   const groups = new ElementGroups();
   function* items(closed: readonly ElementGroup[]): Generator<RawItem> {
     for (const group of closed) {
-      const { bytes, path, sourceTs } = source.itemOf(group);
-      const stream = ownedCopyStream(bytes);
+      const { parts, path, sourceTs } = source.itemOf(group);
+      const stream = ownedStream(parts);
       let resumed = false;
       try {
         yield { bytes: stream, bytesHandedOver: true, path, mime: source.mime, ...(sourceTs !== undefined ? { sourceTs } : {}), tags: source.tags };

@@ -106,11 +106,11 @@ the same time as UTC, so they can be off by some hours, and near midnight by one
 - **Only new entries are added, but a changed one is a second item.** A newer export of the same
   web history or chat adds the new days and months. A day or month that was not complete in the
   first export is then there twice: once as it was, and once complete. BackThought never changes
-  an item that is stored.
+  an item that is stored. A Facebook chat whose title or members changed is there twice as a whole.
 - **Days and months are in UTC.** A web visit or message near midnight can be in the item of the
   day or month before or after.
 - **Errors are counted.** A part of a file that is damaged or too long is not stored, and the
-  import shows how many there were. The limit is 8 MiB for a line of a records file and 4 MiB for
+  import shows how many there were. The limit is 8 MiB for a line of a records file and 1 MiB for
   a web visit or chat message.
 - **Search holds the first 1 MiB of text of one item**, and at most 1,024 pieces of 800 characters.
   Of one web visit it holds 2,000 characters of the title and 500 of the address. The vault holds

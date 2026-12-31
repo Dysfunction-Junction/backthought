@@ -7,12 +7,12 @@
  * A long chat is spread over several files, newest first, and a month can begin in one file and end in the next. So
  * `facebookThreads` shows the files of one chat as one entry, before the import starts.
  */
-import { Buffer } from 'node:buffer';
+import { Buffer, isUtf8 } from 'node:buffer';
 import { Readable } from 'node:stream';
 import type { Archive, ArchiveEntry, Importer, RawItem, SplitOptions } from '../types.js';
 import { cutLine, describeText } from '../describe.js';
-import { dayInWords, instantOf, joinElements, readJsonList } from '../json-list.js';
-import { arrayElements, numberOf, objectFields, parseSpan, stringOf } from '../json-scan.js';
+import { dayInWords, instantOf, listParts, readJsonList } from '../json-list.js';
+import { arrayElements, isJsonValue, numberOf, objectFields, parseSpan, stringOf } from '../json-scan.js';
 import type { JsonSpan } from '../json-scan.js';
 import { splitGrouped } from './grouped.js';
 
@@ -131,12 +131,16 @@ export function formatFacebookMessages(bytes: Buffer): string {
   });
 }
 
-/** The fields beside the messages, from the first file that has them. They stand after the messages, so this reads ahead. */
+/**
+ * The fields beside the messages, from the first file that has them. One that is damaged is left out: inside the item it
+ * would make all of the chat unreadable. They stand after the messages, so this reads
+ * ahead.
+ */
 async function readHead(files: readonly ArchiveEntry[]): Promise<[string, Buffer][]> {
   const found = new Map<string, Buffer>();
   for (const file of files) {
     for await (const part of readJsonList(file.open(), { list: '', fields: HEAD, maxElementBytes: 0 })) {
-      if (part.kind === 'field' && !found.has(part.name)) found.set(part.name, part.bytes);
+      if (part.kind === 'field' && !found.has(part.name) && isUtf8(part.bytes) && isJsonValue(part.bytes)) found.set(part.name, part.bytes);
     }
     if (found.size > 0) break;
   }
@@ -158,7 +162,7 @@ export const facebookImporter: Importer = {
       timeOf,
       keyLength: 7,
       itemOf: ({ key, part, elements, first }) => ({
-        bytes: joinElements(head, 'messages', elements),
+        parts: listParts(head, 'messages', elements),
         path: `${thread}/${key}${part === 1 ? '' : `/${part}`}`,
         ...(first !== undefined ? { sourceTs: first } : {}),
       }),
