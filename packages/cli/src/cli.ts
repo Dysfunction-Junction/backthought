@@ -493,7 +493,7 @@ function runInWorker(
       transferList, stdin: false,
       // Bound V8 old-gen growth inside the worker on large-RAM hosts (e.g. 1 GiB import/rebuild on glibc).
       // The young part grows with the rate of allocation, up to 128 MiB, and never shrinks.
-      resourceLimits: { maxOldGenerationSizeMb: 80, maxYoungGenerationSizeMb: 48 },
+      resourceLimits: { maxOldGenerationSizeMb: 80, maxYoungGenerationSizeMb: 24 },
     });
     handle.worker = worker;
     worker.on('message', message => {

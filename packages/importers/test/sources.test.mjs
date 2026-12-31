@@ -11,6 +11,7 @@ test('every source has a name for the command line, a label, steps in words, its
       assert.ok(text.length > 0 && text.length < 300);
       assert.doesNotMatch(text, /[\u0000-\u001f<>`]|https?:/u, 'plain words, which a page shows as they are');
     }
+    assert.doesNotMatch(source.files, /\.$/u, 'the pages add the full stop');
     assert.ok(source.steps.length >= 2 && source.importers.length > 0);
     assert.equal(importersFor(source.id), source.importers);
   }
