@@ -204,8 +204,9 @@ try {
     results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
   }
 
-  // 3d. A web history of about 45 MiB and a chat of about 65 MiB (A-77), with the entries that cost the most: single
-  // entries near the 1 MiB limit on many days, one over the limit, and a million tiny ones.
+  // 3d. A web history of about 70 MB and a chat of about 75 MB (A-77), with the entries that cost the most: single
+  // entries near the 1 MiB limit on many days, one over the limit, and a million tiny ones. Two files, because the two
+  // exports come from two companies; the second import goes into the vault with the first.
   const at = i => Date.UTC(2024, 11, 30) - i * 400_000;
   const dated = Array.from({ length: SMOKE ? 3_000 : 100_000 }, (_, i) => JSON.stringify({
     favicon_url: 'https://example.org/favicon.ico', page_transition_qualifier: 'CLIENT_REDIRECT', title: `TEST ONLY velmoquist page ${i} \u00e9\u4e16`,
@@ -219,11 +220,13 @@ try {
     messages: Array.from({ length: SMOKE ? 500 : 10_000 }, (_, i) => ({
       sender_name: 'Nora Fieldling', timestamp_ms: at((file * 10_000 + i) * 4), content: `velmoquist \u00c3\u00a9 ${'word '.repeat(i < 8 ? 205_000 : i % 60)}`, reactions: [{ reaction: '\u00f0', actor: 'Ola Example' }] })),
   });
-  const listsArchive = join(root, 'lists.zip');
-  await writeZipArchive(listsArchive, [
+  const historyArchive = join(root, 'history.zip');
+  await writeZipArchive(historyArchive, [
     { path: 'Takeout/Chrome/History.json', data: Buffer.from(`{"Browser History":[${visits.join(',\n')}]}`, 'utf8'), compression: 'store' },
-    ...Array.from({ length: 7 }, (_, i) => ({ path: `your_facebook_activity/messages/inbox/test_1/message_${i + 1}.json`, data: Buffer.from(JSON.stringify(chat(i)), 'utf8'), compression: 'store' })),
   ]);
+  const chatArchive = join(root, 'chat.zip');
+  await writeZipArchive(chatArchive, Array.from({ length: 7 }, (_, i) => (
+    { path: `your_facebook_activity/messages/inbox/test_1/message_${i + 1}.json`, data: Buffer.from(JSON.stringify(chat(i)), 'utf8'), compression: 'store' })));
   for (const [credential, flag, secret, base] of [['recovery', '--recovery-key-stdin', recoveryKey, homeRec], ['passphrase', '--passphrase-stdin', PASSPHRASE, homePass]]) {
     const home = join(root, `home-lists-${credential}`);
     cpSync(base, home, { recursive: true });
@@ -232,11 +235,13 @@ try {
       assert.equal(result.status, 0, `${argv[0]} (lists, ${credential}) failed: ${result.stderr}`);
       return result;
     };
-    const imported = cli(['import', listsArchive]);
-    const summary = JSON.parse(imported.stdout);
-    assert.deepEqual(summary.skippedByReason, { ENTRY_TOO_LONG: 1 });
-    assert.ok(summary.itemsAdded > (SMOKE ? 20 : 500), `${summary.itemsAdded} items`);
-    results.push(checkMeasurement('import', credential, imported));
+    for (const [archive, skipped, least] of [[historyArchive, { ENTRY_TOO_LONG: 1 }, SMOKE ? 20 : 400], [chatArchive, {}, SMOKE ? 5 : 50]]) {
+      const imported = cli(['import', archive]);
+      const summary = JSON.parse(imported.stdout);
+      assert.deepEqual(summary.skippedByReason, skipped);
+      assert.ok(summary.itemsAdded > least, `${summary.itemsAdded} items`);
+      results.push(checkMeasurement('import', credential, imported));
+    }
     const hits = cli(['search', 'velmoquist', '--limit', '1000']);
     results.push(checkMeasurement('search', credential, hits));
     const large = JSON.parse(hits.stdout).results.find(item => item.itemDate?.startsWith('2010'));

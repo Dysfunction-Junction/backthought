@@ -1699,6 +1699,8 @@ function maybeCollectGarbage(): void {
 const IMPORT_BATCH_MAX_BYTES = 1024 * 1024;
 const IMPORT_BATCH_MAX_ITEMS = 8;
 const IMPORT_GC_EVERY_BATCHES = 32;
+/** Large items: their buffers wait for a collection, and on Linux that made the peak differ by 30 MiB between two runs. */
+const IMPORT_GC_EVERY_BYTES = 4 * 1024 * 1024;
 
 async function importRun(
   ctx: Context,
@@ -1725,6 +1727,7 @@ async function importRun(
   let archive: Awaited<ReturnType<typeof openParts>> | undefined;
   let tombstoneKey: Buffer | undefined;
   let batches = 0;
+  let bytes = 0;
   try {
     // A-49, A-50, A-53: the vault-wide tombstone key, derived with the codec's `tombstoneKey` (the only derivation of
     // it, from the keyring's signing seed), and zeroed in `finally`.
@@ -1736,7 +1739,11 @@ async function importRun(
       appendBatch(items: Parameters<typeof opened.appendBatch>[0]) {
         const results = opened.appendBatch(items);
         ctx.storedEvents += results.filter(result => result.type === 'event').length;
-        if (++batches % IMPORT_GC_EVERY_BATCHES === 0) maybeCollectGarbage();
+        for (const item of items) if (item.type === 'blob') bytes += item.plaintext.length;
+        if (++batches >= IMPORT_GC_EVERY_BATCHES || bytes >= IMPORT_GC_EVERY_BYTES) {
+          batches = bytes = 0;
+          maybeCollectGarbage();
+        }
         return results;
       },
       closeSegment: () => opened.closeSegment(),
