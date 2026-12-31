@@ -731,7 +731,8 @@ test('lock screen: a new vault beside the first one, and back again', async t =>
   assert.equal(readHomePointer(env), second);
 
   await page.js("location.assign('/app')");
-  await page.until("location.pathname === '/app' && !!document.getElementById('other-vault')", 'the app');
+  // The last step of the script's start. A click before it goes to the browser's own form, which only loads the page again.
+  await page.until("location.pathname === '/app' && document.activeElement?.id === 'passphrase'", 'the app');
   await page.click('#other-vault summary');
   await type('other-path', first);
   await page.click('#other-open');
