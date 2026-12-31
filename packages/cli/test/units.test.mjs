@@ -192,7 +192,7 @@ test('commands, default timeouts, --timeout bounds and filters', () => {
   }
   const search = parse(['search', 'hello world', '--from', '2024-01-01', '--until', '2025-01-01', '--source', 's',
     '--profile', 'me', '--collection', 'c', '--tier', 'public', '--limit', '5', '--json', '--recovery-key-stdin']);
-  assert.deepEqual(search.filters, { from: '2024-01-01', until: '2025-01-01', source: 's', profile: 'me', collection: 'c', tier: 'public', limit: 5 });
+  assert.deepEqual(search.filters, { from: '2024-01-01', until: '2025-01-01', source: ['s'], profile: 'me', collection: 'c', tier: 'public', limit: 5 });
   assert.equal(search.query, 'hello world');
   assert.equal(search.json, true);
   assert.equal(search.recoveryKeyStdin, true);
