@@ -69,7 +69,7 @@ class Page {
 
   /** The value of `code` (an expression, or a function with its arguments). */
   async js(code, ...args) {
-    const expression = typeof code === 'function' ? `(${code})(${args.map(arg => JSON.stringify(arg)).join(',')})` : code;
+    const expression = typeof code === 'function' ? `(${code})(${args.map(arg => JSON.stringify(arg) ?? 'undefined').join(',')})` : code;
     const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     return result.value;
