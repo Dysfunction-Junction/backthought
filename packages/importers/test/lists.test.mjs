@@ -40,6 +40,10 @@ test('the list reader finds the same elements as JSON.parse, at every chunk size
   };
   const body = '{ "x" : {"l":[1]} , "l" : [ {"a":"]}\\"\\\\"} , 12,"s,]" ,[ [] ,{}],null ] , "t" : "T\\u00e9" , "z":3}';
   const expected = ['list', '{"a":"]}\\"\\\\"}', '12', '"s,]"', '[ [] ,{}]', 'null', 't="T\\u00e9"'];
+  const before = Buffer.from(body);
+  const kept = Buffer.from(body);
+  for await (const part of readJsonList([kept.subarray(0, 40), kept.subarray(40)], { list: 'l', maxElementBytes: 1000 })) void part;
+  assert.ok(before.equals(kept), 'the archive\'s bytes are never written to');
   for (const chunk of [1, 2, 3, 7, 1000]) assert.deepEqual(await read(body, chunk), expected);
   assert.deepEqual(await read(`\ufeff${body}`), expected, 'a byte order mark is skipped');
   assert.deepEqual(await read('{"l":[]}'), ['list']);
@@ -56,11 +60,13 @@ test('groups: the last eight stay open, a full group is split, and the older gro
     const groups = new ElementGroups();
     const out = [];
     for (const [key, text] of keys) out.push(...groups.add(key, Buffer.from(text)));
-    return [...out, ...groups.finish()].map(group => `${group.key}/${group.part}:${group.elements.join('|')}`).sort();
+    return [...out, ...groups.finish()].map(group => `${group.key}/${group.part}:${String(group.elements).replaceAll(',\n', '|')}`).sort();
   };
   const big = 'x'.repeat(MAX_GROUP_BYTES / 2);
   assert.deepEqual(run([['a', big], ['a', big], ['a', '1']]).map(text => text.length), [big.length + 4, big.length + 6]);
   assert.deepEqual(run(Array(MAX_GROUP_ELEMENTS + 1).fill(['a', ''])).map(text => text.length), [4 + MAX_GROUP_ELEMENTS - 1, 4]);
+  const huge = 'h'.repeat(3 * 1024 * 1024);
+  assert.deepEqual(run([['a', huge], ['b', huge], ['a', '1']]).map(text => text.slice(0, 4)), ['a/1:', 'a/2:', 'b/1:'], 'huge entries are not held together');
   const old = Array.from({ length: 30 }, (_, i) => [`k${10 + (i >> 1)}`, String(i)]);
   const before = run(old);
   const after = run([['z', 'n1'], ['y', 'n2'], ...old]);

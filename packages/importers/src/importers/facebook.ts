@@ -12,7 +12,7 @@ import { Readable } from 'node:stream';
 import type { Archive, ArchiveEntry, Importer, RawItem, SplitOptions } from '../types.js';
 import { cutLine, describeText } from '../describe.js';
 import { dayInWords, instantOf, joinElements, readJsonList } from '../json-list.js';
-import { arrayElements, JsonScanError, numberOf, objectFields, parseSpan, stringOf } from '../json-scan.js';
+import { arrayElements, numberOf, objectFields, parseSpan, stringOf } from '../json-scan.js';
 import type { JsonSpan } from '../json-scan.js';
 import { splitGrouped } from './grouped.js';
 
@@ -74,12 +74,7 @@ const MEDIA_NAMES = Object.keys(MEDIA) as (keyof typeof MEDIA)[];
 const MESSAGE_FIELDS = ['sender_name', 'timestamp_ms', 'content', 'share', 'call_duration', 'is_unsent', ...MEDIA_NAMES] as const;
 
 function fieldsOf(element: Buffer): Partial<Record<(typeof MESSAGE_FIELDS)[number], JsonSpan>> {
-  try {
-    return objectFields(element, MESSAGE_FIELDS);
-  } catch (error) {
-    if (error instanceof JsonScanError) return {}; // not an object: kept without a date
-    throw error;
-  }
+  return element[0] === 0x7b ? objectFields(element, MESSAGE_FIELDS) : {}; // no object: kept without a date
 }
 
 function timeOf(element: Buffer): string | undefined {
@@ -160,15 +155,13 @@ export const facebookImporter: Importer = {
       list: 'messages',
       mime: FACEBOOK_MESSAGES_MIME,
       tags: ['messages'],
-      keyOf: element => timeOf(element)?.slice(0, 7) ?? 'undated',
-      itemOf: ({ key, part, elements }) => {
-        const first = elements.flatMap(element => timeOf(element) ?? []).sort()[0];
-        return {
-          bytes: joinElements(head, 'messages', elements),
-          path: `${thread}/${key}${part === 1 ? '' : `/${part}`}`,
-          ...(first !== undefined ? { sourceTs: first } : {}),
-        };
-      },
+      timeOf,
+      keyLength: 7,
+      itemOf: ({ key, part, elements, first }) => ({
+        bytes: joinElements(head, 'messages', elements),
+        path: `${thread}/${key}${part === 1 ? '' : `/${part}`}`,
+        ...(first !== undefined ? { sourceTs: first } : {}),
+      }),
     }, options);
   },
 };

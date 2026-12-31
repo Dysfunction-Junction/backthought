@@ -7,7 +7,7 @@ import type { Buffer } from 'node:buffer';
 import type { ArchiveEntry, Importer, RawItem, SplitOptions } from '../types.js';
 import { cutLine, dayTimestamp, describeText } from '../describe.js';
 import { dayInWords, instantOf, joinElements } from '../json-list.js';
-import { arrayElements, JsonScanError, numberOf, objectFields, stringOf } from '../json-scan.js';
+import { arrayElements, numberOf, objectFields, stringOf } from '../json-scan.js';
 import type { JsonSpan } from '../json-scan.js';
 import { splitGrouped } from './grouped.js';
 
@@ -17,17 +17,21 @@ const LIST = 'Browser History';
 const MAX_URL_CHARS = 500;
 const MAX_TITLE_CHARS = 2_000;
 
-/** One visit. Every field can be missing: other versions of the export can differ. */
-function readVisit(element: Buffer): { time?: string; title: string; url: string } {
-  let spans: Partial<Record<'title' | 'url' | 'time_usec', JsonSpan>>;
-  try {
-    spans = objectFields(element, ['title', 'url', 'time_usec']);
-  } catch (error) {
-    if (!(error instanceof JsonScanError)) throw error;
-    spans = {}; // not an object: kept without a date
-  }
+type Spans = Partial<Record<'title' | 'url' | 'time_usec', JsonSpan>>;
+
+/** Every field can be missing: other versions of the export can differ. An entry that is no object has none. */
+function fieldsOf(element: Buffer): Spans {
+  return element[0] === 0x7b ? objectFields(element, ['title', 'url', 'time_usec']) : {};
+}
+
+function timeOf(element: Buffer, spans: Spans = fieldsOf(element)): string | undefined {
   const usec = numberOf(element, spans.time_usec);
-  const time = usec === undefined ? undefined : instantOf(usec / 1000);
+  return usec === undefined ? undefined : instantOf(usec / 1000);
+}
+
+function readVisit(element: Buffer): { time?: string; title: string; url: string } {
+  const spans = fieldsOf(element);
+  const time = timeOf(element, spans);
   return { ...(time !== undefined ? { time } : {}), title: stringOf(element, spans.title) ?? '', url: stringOf(element, spans.url) ?? '' };
 }
 
@@ -54,7 +58,8 @@ export const chromeImporter: Importer = {
     list: LIST,
     mime: CHROME_HISTORY_MIME,
     tags: ['browsing'],
-    keyOf: element => readVisit(element).time?.slice(0, 10) ?? 'undated',
+    timeOf: element => timeOf(element),
+    keyLength: 10,
     itemOf: ({ key, part, elements }) => ({
       bytes: joinElements([], LIST, elements),
       path: part === 1 ? key : `${key}/${part}`,

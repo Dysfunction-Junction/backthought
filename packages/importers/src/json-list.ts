@@ -12,11 +12,11 @@ import { isJsonSpace } from './json-scan.js';
 export type JsonListPart =
   /** The list starts here. */
   | { readonly kind: 'list' }
-  /** One list element: its original bytes, which the caller owns. */
+  /** One list element: its original bytes. BORROWED: valid until the next part is asked for, and never written to. */
   | { readonly kind: 'element'; readonly bytes: Buffer }
   /** An element that is longer than the limit. The reader goes on after it. */
   | { readonly kind: 'too-long'; readonly size: number }
-  /** A wanted field beside the list. A field that is longer than the limit is left out. */
+  /** A wanted field beside the list, as a copy that the caller owns. A field that is longer than the limit is left out. */
   | { readonly kind: 'field'; readonly name: string; readonly bytes: Buffer }
   /** The file is no JSON object from here on. Always the last part. */
   | { readonly kind: 'broken' };
@@ -113,11 +113,14 @@ export async function* readJsonList(source: AsyncIterable<unknown>, options: Jso
       while (i < chunk.length) {
         if (capture !== undefined) {
           const end = capture.end(chunk, i);
-          capture.add(chunk.subarray(i, end === -1 ? chunk.length : end));
+          const piece = chunk.subarray(i, end === -1 ? chunk.length : end);
+          // Most elements stand in one chunk of the archive: no copy, which matters for a million of them.
+          const whole: boolean = end !== -1 && at === At.Element && capture.size === 0 && piece.length <= options.maxElementBytes;
+          if (!whole) capture.add(piece);
           if (end === -1) break;
           i = end;
-          const bytes = capture.take();
-          const { size } = capture;
+          const bytes: Buffer | undefined = whole ? piece : capture.take();
+          const { size }: { size: number } = capture;
           capture = undefined;
           if (at === At.Key) {
             try {
@@ -133,6 +136,7 @@ export async function* readJsonList(source: AsyncIterable<unknown>, options: Jso
           } else {
             at = At.AfterElement;
             yield bytes === undefined ? { kind: 'too-long', size } : { kind: 'element', bytes };
+            if (!whole) bytes?.fill(0);
           }
           continue;
         }
@@ -196,18 +200,30 @@ export async function* readJsonList(source: AsyncIterable<unknown>, options: Jso
   }
 }
 
-/** One finished group: its key, which part of the group it is, and the original bytes of its elements. */
+/** One finished group: its key, which part of the group it is, and the original bytes of its elements with `,` between them. */
 export interface ElementGroup {
   readonly key: string;
   readonly part: number;
-  readonly elements: Buffer[];
+  readonly elements: Buffer;
+  /** The earliest time of its elements. */
+  readonly first?: string;
+}
+
+interface OpenGroup {
+  bytes: Buffer;
+  size: number;
+  count: number;
+  first?: string;
 }
 
 /** Well inside what the search text keeps of one item (1,024 pieces of 800 characters). */
 export const MAX_GROUP_BYTES = 384 * 1024;
-/** Tiny entries cost much more memory than their bytes. */
-export const MAX_GROUP_ELEMENTS = 5_000;
+/** Tiny entries cost much more memory than their bytes when their text is made. */
+export const MAX_GROUP_ELEMENTS = 2_000;
+const SEPARATOR = Buffer.from(',\n');
 const MAX_OPEN_GROUPS = 8;
+/** More than eight full groups. Only groups with an entry far over `MAX_GROUP_BYTES` reach it. */
+const MAX_OPEN_BYTES = 4 * 1024 * 1024;
 
 /**
  * Groups list elements by day or month. A group is split when it would pass `MAX_GROUP_BYTES` or `MAX_GROUP_ELEMENTS`.
@@ -217,20 +233,34 @@ const MAX_OPEN_GROUPS = 8;
  * more elements at the start gives the same older groups again, and importing them adds nothing.
  */
 export class ElementGroups {
-  readonly #open = new Map<string, { elements: Buffer[]; size: number }>();
+  readonly #open = new Map<string, OpenGroup>();
+  #bytes = 0;
   /** Parts per key. The caller's keys are days or months of about 110 years, so this stays small. */
   readonly #parts = new Map<string, number>();
 
-  add(key: string, element: Buffer): ElementGroup[] {
+  /** Copies `element`. One buffer for each group, because a million small buffers cost far more than their bytes. */
+  add(key: string, element: Buffer, time?: string): ElementGroup[] {
     const closed: ElementGroup[] = [];
     const last = this.#open.get(key);
-    if (last !== undefined && (last.size + element.length > MAX_GROUP_BYTES || last.elements.length === MAX_GROUP_ELEMENTS)) closed.push(this.#close(key));
-    const group = this.#open.get(key) ?? { elements: [], size: 0 };
-    group.elements.push(element);
-    group.size += element.length + 1;
+    if (last !== undefined && (last.size + SEPARATOR.length + element.length > MAX_GROUP_BYTES || last.count === MAX_GROUP_ELEMENTS)) closed.push(this.#close(key));
+    const group = this.#open.get(key) ?? { bytes: Buffer.alloc(0), size: 0, count: 0 };
+    const start = group.count === 0 ? 0 : group.size + SEPARATOR.length;
+    const size = start + element.length;
+    if (size > group.bytes.length) {
+      const larger = Buffer.alloc(Math.max(size, Math.min(group.bytes.length * 2, MAX_GROUP_BYTES), 4096));
+      group.bytes.copy(larger, 0, 0, group.size);
+      group.bytes.fill(0);
+      group.bytes = larger;
+    }
+    if (group.count > 0) SEPARATOR.copy(group.bytes, group.size);
+    element.copy(group.bytes, start);
+    this.#bytes += size - group.size;
+    group.size = size;
+    group.count++;
+    if (time !== undefined && (group.first === undefined || time < group.first)) group.first = time;
     this.#open.delete(key);
     this.#open.set(key, group); // the last one touched
-    if (this.#open.size > MAX_OPEN_GROUPS) closed.push(this.#close(this.#open.keys().next().value!));
+    while (this.#open.size > MAX_OPEN_GROUPS || (this.#bytes > MAX_OPEN_BYTES && this.#open.size > 1)) closed.push(this.#close(this.#open.keys().next().value!));
     return closed;
   }
 
@@ -240,28 +270,27 @@ export class ElementGroups {
 
   /** Wipe what is still held, when the reader stops early. */
   drop(): void {
-    for (const { elements } of this.#open.values()) for (const element of elements) element.fill(0);
+    for (const { bytes } of this.#open.values()) bytes.fill(0);
     this.#open.clear();
   }
 
   #close(key: string): ElementGroup {
     const part = (this.#parts.get(key) ?? 0) + 1;
     this.#parts.set(key, part);
-    const { elements } = this.#open.get(key)!;
+    const { bytes, size, first } = this.#open.get(key)!;
     this.#open.delete(key);
-    return { key, part, elements };
+    this.#bytes -= size;
+    return { key, part, elements: bytes.subarray(0, size), ...(first !== undefined ? { first } : {}) };
   }
 }
 
 /** `{<head>"<list>":[<elements>]}` from original bytes. `elements` are wiped. */
-export function joinElements(head: readonly (readonly [string, Buffer])[], list: string, elements: readonly Buffer[]): Buffer {
+export function joinElements(head: readonly (readonly [string, Buffer])[], list: string, elements: Buffer): Buffer {
   const parts: Buffer[] = [Buffer.from('{')];
   for (const [name, bytes] of head) parts.push(Buffer.from(`${JSON.stringify(name)}:`), bytes, Buffer.from(','));
-  parts.push(Buffer.from(`${JSON.stringify(list)}:[`));
-  elements.forEach((element, i) => parts.push(...(i > 0 ? [Buffer.from(',\n')] : []), element));
-  parts.push(Buffer.from(']}'));
+  parts.push(Buffer.from(`${JSON.stringify(list)}:[`), elements, Buffer.from(']}'));
   const all = Buffer.concat(parts);
-  for (const element of elements) element.fill(0);
+  elements.fill(0);
   return all;
 }
 

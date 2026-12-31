@@ -20,9 +20,11 @@ export interface GroupedSource {
   readonly list: string;
   readonly mime: string;
   readonly tags: string[];
-  /** The group of one element, for example its day. `undated` when it has no usable time. */
-  keyOf(element: Buffer): string;
-  /** The item of one group. It owns `elements` and wipes them. */
+  /** The time of one element, `YYYY-MM-DDTHH:MM:SSZ`. */
+  timeOf(element: Buffer): string | undefined;
+  /** How much of the time names the group: 10 characters for a day, 7 for a month. Without a time it is `undated`. */
+  readonly keyLength: number;
+  /** The item of one group. It owns `group.elements` and wipes them. */
   itemOf(group: ElementGroup): { bytes: Buffer; path: string; sourceTs?: string };
 }
 
@@ -67,11 +69,11 @@ export async function* splitGrouped(files: readonly ArchiveEntry[], source: Grou
         } else if (part.kind === 'element') {
           number++;
           if (!isUtf8(part.bytes) || !isJsonValue(part.bytes)) {
-            part.bytes.fill(0);
             refuse(entry, 'ENTRY_NOT_JSON', number, 'The entry is not JSON in UTF-8.');
             continue;
           }
-          yield* items(groups.add(source.keyOf(part.bytes), part.bytes));
+          const time = source.timeOf(part.bytes);
+          yield* items(groups.add(time?.slice(0, source.keyLength) ?? 'undated', part.bytes, time));
         }
       }
       if (!lists) refuse(entry, 'LIST_MISSING', 0, `The file has no list "${source.list}".`);
