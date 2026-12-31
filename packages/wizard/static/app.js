@@ -164,11 +164,11 @@ async function unlock(event) {
   box.focus();
 }
 
-/** Forget what was typed for another vault. */
 /** Grows with each start, change and close of the panel: an answer from before is about another vault. */
 let otherRun = 0;
 const otherButtons = () => ['other-open', 'other-new', 'unlock'].map($);
 
+/** Forget what was typed for another vault. */
 function closeOther() {
   otherRun++;
   for (const button of otherButtons()) button.disabled = false;

@@ -115,6 +115,8 @@ the same time as UTC, so they can be off by some hours, and near midnight by one
 - **Search holds the first 1 MiB of text of one item**, and at most 1,024 pieces of 800 characters.
   Of one web visit it holds 2,000 characters of the title and 500 of the address. The vault holds
   all of it.
+- **Facebook messages are read from one folder layout only:** `your_facebook_activity/messages/...`. An
+  older export that has `messages/...` at the top is not read.
 - **Pictures, videos and other files** of a Facebook export or a notes folder are not imported.
 - **A zip file that is packed more than 100 to 1** is refused, as protection against files that are
   made to fill a disk. If your own file has so much repeated text, pack it without compression.
