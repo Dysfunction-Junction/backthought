@@ -128,6 +128,8 @@ const P1_STRING_OPTIONS = ['display-name', 'basis', 'note', 'child-prompts'] as 
 const P3_STRING_OPTIONS = ['label', 'copy', 'anchor-svg', 'cadence', 'anchor'] as const;
 const P3_BOOLEAN_OPTIONS = ['qr-invert', 'include-keyring-irreversible', 'verify', 'adopt'] as const;
 const P2A_STRING_OPTIONS = ['confirm'] as const;
+/** A-73: `import --as <source>`. */
+const IMPORT_STRING_OPTIONS = ['as'] as const;
 /** P-5 (A-59): `backthought wizard --no-browser`. */
 const TOOL_BOOLEAN_OPTIONS = ['no-browser'] as const;
 
@@ -151,7 +153,7 @@ export function isTool(name: string | undefined): name is ToolName {
 
 const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
   'init': { words: 1, options: [...COMMON, 'passphrase-stdin', 'json'], keyed: false },
-  'import': { words: 1, positional: 'path', options: [...COMMON, ...CREDENTIAL, 'json', 'profile', 'collection'], keyed: true },
+  'import': { words: 1, positional: 'path', options: [...COMMON, ...CREDENTIAL, 'json', 'profile', 'collection', 'as'], keyed: true },
   'search': { words: 1, positional: 'query', options: [...COMMON, ...CREDENTIAL, 'json', ...FILTERS,
     'imported-from', 'imported-until', 'sort', 'fts', 'query-stdin'], keyed: true },
   'timeline': { words: 1, options: [...COMMON, ...CREDENTIAL, 'json', ...TIMELINE_FILTERS, 'undated', 'before', 'before-stdin'], keyed: true },
@@ -199,12 +201,12 @@ const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
 };
 
 const STRING_OPTIONS = new Set(['vault', 'timeout', ...FILTERS, ...P1_STRING_OPTIONS, ...P3_STRING_OPTIONS,
-  ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS]);
+  ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS, ...IMPORT_STRING_OPTIONS]);
 // `reveal` is a boolean (it takes no value), so the loose parse and `guardSecretInput` never count the token after
 // it as its value: that token stays a positional and is counted against the declared positionals.
 const ALL_OPTIONS: Record<string, ParseArgsOptionConfig> = Object.fromEntries(
   [...new Set([...COMMON, ...CREDENTIAL, ...FILTERS, ...P1_STRING_OPTIONS, ...P3_STRING_OPTIONS, ...P3_BOOLEAN_OPTIONS,
-    ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS, ...READ_BOOLEAN_OPTIONS, ...TOOL_BOOLEAN_OPTIONS, 'json', 'reveal', 'version', 'all', 'fields-stdin'])]
+    ...P2A_STRING_OPTIONS, ...IMPORT_STRING_OPTIONS, ...READ_STRING_OPTIONS, ...READ_BOOLEAN_OPTIONS, ...TOOL_BOOLEAN_OPTIONS, 'json', 'reveal', 'version', 'all', 'fields-stdin'])]
     .map(name => [name, { type: STRING_OPTIONS.has(name) ? 'string' : 'boolean' } as ParseArgsOptionConfig]),
 );
 ALL_OPTIONS.help = { type: 'boolean', short: 'h' };
@@ -253,6 +255,7 @@ export type ParsedCommand =
     targetCollection?: string;
     importProfile?: string;
     importCollection?: string;
+    importSource?: string;
     displayName?: string;
     basis?: string;
     note?: string;
@@ -629,6 +632,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     targetCollection: spec.positional === 'collection' ? operand : undefined,
     importProfile: command === 'import' ? textOption(values.profile) : undefined,
     importCollection: command === 'import' ? textOption(values.collection) : undefined,
+    importSource: values.as as string | undefined,
     displayName: command === 'profile add' ? textOption(values['display-name']) : undefined,
     basis,
     note: command === 'consent record' ? textOption(values.note) : undefined,
@@ -700,7 +704,7 @@ Commands:
   wizard                                    Set up BackThought in a page in your browser (this computer only).
   check                                     Check this computer (memory, processor, graphics, disk) and its tier.
   init                                      Create a new vault (asks for a new passphrase).
-  import <archive|folder>                   Import a Takeout archive, then update the index.
+  import <archive|folder>                   Import an export file, then update the index.
   search <words>                            Search the index.
   timeline                                  List items, newest first by their own date.
   show <item-id>                            Show one item: its title, dates, source and readable text.
@@ -751,9 +755,11 @@ Secrets are never read from arguments or environment variables. They come from a
 terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
 `,
   'init': 'Usage: backthought init [--vault <dir>] [--passphrase-stdin]\n',
-  'import': 'Usage: backthought import <archive.zip|first-part.zip|folder> [--profile <me|partner|child|other>] [--collection <profile>/<name>]\n'
-    + '       [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
-    + '  A --collection name must start with the import profile and a slash, for example me/holidays.\n',
+  'import': 'Usage: backthought import <archive.zip|first-part.zip|folder> [--as <source>] [--profile <me|partner|child|other>]\n'
+    + '       [--collection <profile>/<name>] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '  A --collection name must start with the import profile and a slash, for example me/holidays.\n'
+    + '  --as names what the file is. Without it, Google Takeout and BackThought records are recognised by themselves.\n'
+    + '  An unknown name prints the list of sources and how to get each file.\n',
   'search': 'Usage: backthought search <words> | --query-stdin  [--from <date>] [--until <date>] [--imported-from <date>]\n'
     + '       [--imported-until <date>] [--source <s>]... [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
     + '       [--sort <best|newest>] [--fts] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'

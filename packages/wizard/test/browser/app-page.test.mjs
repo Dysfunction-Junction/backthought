@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { startWizard } from '../../dist/index.js';
+import { IMPORT_SOURCES } from 'importers';
+import { readHomePointer, startWizard, writeHomePointer } from '../../dist/index.js';
 import { DEMO_PASSPHRASE, makeDemoVault } from '../../../cli/test/fixtures/demo-vault.mjs';
 import { makeWritableTree } from '../../../cli/test/helpers.mjs';
 import { openBrowser, sleep, until } from './browser.mjs';
@@ -37,12 +38,14 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 });
 
+const importSources = IMPORT_SOURCES.map(({ id, label, steps, files }) => ({ id, label, steps, files }));
+
 /** A server on its own copy of the vault, and one page at its address (locked). */
 async function start(t, options = {}) {
   const vault = join(dir, `copy-${++copies}`);
   cpSync(join(dir, 'vault'), vault, { recursive: true });
   const hold = join(dir, `hold-${copies}`);
-  const server = await startWizard({ cliEntry: options.hold ? HELD_CLI : CLI, page: 'app', vault, closeGraceMs: 300, ...options,
+  const server = await startWizard({ cliEntry: options.hold ? HELD_CLI : CLI, page: 'app', vault, closeGraceMs: 300, importSources, ...options,
     env: { ...env, ...(options.hold ? { TEST_IMPORT_HOLD: hold } : {}) } });
   if (options.hold) writeFileSync(hold, '');
   const page = await browser.page();
@@ -317,6 +320,7 @@ test('locking while a search runs drops its answer and stops its process', async
 
 async function startImport(page, name) {
   await page.go('import');
+  await page.source('google-takeout');
   await page.js("document.getElementById('import-path').value = ''; document.getElementById('import-path').focus()");
   await page.type(join(dir, name));
   await page.click('#import-start');
@@ -556,6 +560,134 @@ test('import status: one question at a time, and its answers stay in order', asy
   await sleep(1500);
   const states = await page.js('window.states');
   assert.equal(states.indexOf('Import cancelled'), states.length - 1, 'nothing older after it');
+});
+
+test('import status: a failed answer right after Start does not leave the page on "Starting..."', async t => {
+  const { page, release } = await unlocked(t, { hold: true });
+  await page.hold('/api/import/status', 'first', { ok: false, error: 'TEST ONLY' });
+  await page.go('import'); // this asks too, and must not go on asking when there is no import
+  await page.release('first');
+  await sleep(2500);
+  const asked = await page.asked('/api/import/status');
+  await sleep(1500);
+  assert.equal(await page.asked('/api/import/status'), asked, 'no import, no more questions');
+
+  await page.hold('/api/import/status', 'one', { ok: false, error: 'TEST ONLY' });
+  await page.hold('/api/import/status', 'two', { ok: false, error: 'TEST ONLY' });
+  await page.source('google-takeout');
+  await page.js("document.getElementById('import-path').focus()");
+  await page.type(join(dir, 'later.zip'));
+  await page.click('#import-start');
+  for (const name of ['one', 'two']) {
+    await page.waits(name);
+    assert.equal(await page.text('#import-state'), 'Starting...');
+    await page.release(name);
+  }
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  release();
+  await page.until("document.getElementById('import-state').textContent === 'Import finished'", 'the import');
+});
+
+test('setup, step 6: the same sources, and a failed status answer does not stop the questions', async t => {
+  const { page, release } = await unlocked(t, { hold: true });
+  await page.js("location.assign('/setup')");
+  await page.until("document.querySelectorAll('#import-source option').length > 1", 'the sources');
+  await page.js("document.getElementById('unlock-pass').focus()");
+  await page.type(DEMO_PASSPHRASE);
+  await page.enter();
+  await page.until("document.getElementById('unlock-banner').hidden", 'unlocked');
+  await page.click('[data-step="6"]');
+  assert.deepEqual(await page.js("[...document.getElementById('import-source').options].slice(1).map(option => option.value)"), importSources.map(source => source.id));
+  await page.js("document.getElementById('import-path').focus()");
+  await page.type(join(dir, 'later.zip'));
+  await page.click('#import-start');
+  assert.equal(await page.text('#step6-status'), 'Choose where the file comes from.');
+  await page.source('google-takeout');
+  assert.match(await page.text('#import-how'), /Open takeout\.google\.com[^]*BackThought reads: Mail/u);
+  await page.hold('/api/import/status', 'one', { ok: false }, 500);
+  await page.click('#import-start');
+  await page.waits('one');
+  await page.release('one');
+  await page.until("/^Importing/.test(document.getElementById('step6-status').textContent)", 'the running import');
+  release();
+  await page.until("/^Import finished/.test(document.getElementById('step6-status').textContent)", 'the import');
+  assert.match(await page.text('#import-summary'), /Items added\s+2\s/u);
+});
+
+test('import: the source is chosen by hand, shows its steps, and goes to the command', async t => {
+  const { page } = await unlocked(t);
+  await page.go('import');
+  assert.equal(await page.js("document.getElementById('import-source').value"), '', 'nothing is chosen for the person');
+  assert.equal(await page.text('#import-steps'), '');
+  await page.hold('/none', 'none');
+  await page.js("document.getElementById('import-path').focus()");
+  await page.type(join(dir, 'later.zip'));
+  await page.click('#import-start');
+  assert.equal(await page.asked('/api/import'), 0, 'no import without a source');
+  for (const { id, steps, files } of importSources) {
+    await page.source(id);
+    assert.deepEqual(await page.js("[...document.querySelectorAll('#import-steps li')].map(step => step.textContent)"), steps);
+    assert.ok((await page.text('#import-files')).includes(files));
+  }
+  // The wrong source for this file: nothing in it is read, and the page says so.
+  await page.source('backthought-records');
+  await page.click('#import-start');
+  await page.until("document.getElementById('import-state').textContent === 'Import finished'", 'the import');
+  assert.equal((await page.lastSent('/api/import')).source, 'backthought-records');
+  assert.match(await page.text('#import-note'), /Nothing in this file could be imported/u);
+  assert.equal(await page.shows('#import-see'), false);
+  await page.click('#lock');
+  assert.equal(await page.js("document.getElementById('import-source').value + document.getElementById('import-steps').textContent"), '');
+  assertQuiet(page);
+});
+
+test('lock screen: a new vault beside the first one, and back again', async t => {
+  const first = join(dir, 'pointer-first');
+  cpSync(join(dir, 'vault'), first, { recursive: true });
+  writeHomePointer(first, env); // the temporary user folder of this test
+  const { page } = await start(t, { vault: undefined });
+  await page.click('#other-vault summary');
+  await page.until("document.getElementById('other-current').textContent !== ''", 'the folder now');
+  assert.ok((await page.text('#other-current')).includes(first));
+  const type = async (id, text) => {
+    await page.js(id => { document.getElementById(id).value = ''; document.getElementById(id).focus(); }, id);
+    await page.type(text);
+  };
+  await type('other-path', first);
+  await page.click('#other-new');
+  await page.until("document.getElementById('other-error').textContent !== ''", 'the refusal');
+  assert.match(await page.text('#other-error'), /using now/u);
+
+  const second = join(dir, 'pointer-second');
+  await type('other-path', second);
+  await page.click('#other-new');
+  await page.until("location.pathname === '/setup' && !document.getElementById('earlier-vault')?.hidden", 'the setup');
+  assert.ok((await page.text('#earlier-text')).includes(first));
+  await page.click('[data-step="3"]');
+  await type('init-pass', 'TEST ONLY the second vault');
+  await type('init-pass-confirm', 'TEST ONLY the second vault');
+  await page.click('#init-submit');
+  await page.until("!document.getElementById('recovery-display-box').hidden", 'the recovery key', 30_000);
+  const groups = (await page.text('#recovery-key-value')).trim().slice(2).split('-');
+  await page.click('#recovery-written-btn');
+  assert.equal(readHomePointer(env), first);
+  await page.js(groups => { for (const input of document.querySelectorAll('#groups-inputs input')) input.value = groups[input.dataset.groupIndex - 1]; }, groups);
+  await page.click('#groups-submit');
+  await page.until("!document.getElementById('lock-done-box').hidden", 'the confirmed key');
+  assert.equal(await page.shows('#earlier-vault'), false);
+  assert.equal(readHomePointer(env), second);
+
+  await page.js("location.assign('/app')");
+  await page.until("location.pathname === '/app' && !!document.getElementById('other-vault')", 'the app');
+  await page.click('#other-vault summary');
+  await type('other-path', first);
+  await page.click('#other-open');
+  await page.until("/Enter the passphrase of the vault in/.test(document.getElementById('gate-text').textContent)", 'the first vault');
+  assert.equal(readHomePointer(env), first);
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.search('kitchen');
+  assert.ok((await page.titles()).length > 0);
+  assertQuiet(page);
 });
 
 test('import status: when there is no import any more, the questions stop', async t => {

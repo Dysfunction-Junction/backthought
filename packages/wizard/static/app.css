@@ -90,6 +90,13 @@ mark { background: rgba(99, 102, 241, 0.42); color: #fff; border-radius: 4px; pa
 .gate form { display: grid; gap: 8px; margin: 20px 0 4px; text-align: left; }
 .gate form .primary { margin-top: 8px; padding: 12px; }
 .gate .error:not(:empty) { margin-top: 10px; }
+.other-vault { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.other-vault summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--mail); }
+.other-vault form { margin-top: 12px; }
+.other-vault .help { overflow-wrap: anywhere; }
+.other-vault .actions { flex-wrap: wrap; }
+.check { display: flex; align-items: flex-start; gap: 9px; }
+.check input { width: 17px; height: 17px; flex: none; padding: 0; accent-color: #818cf8; }
 .gate-import { display: grid; justify-items: center; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 
 /* ---------- 2. The arrangement ---------- */

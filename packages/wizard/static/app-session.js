@@ -154,6 +154,16 @@ export function createSession({ onLock, onStop, onStatus }) {
     timeline: request => call('/api/timeline', request),
     show: itemId => call('/api/show', { itemId }),
     startImport: request => call('/api/import', request),
+    /** What the lock screen needs to change the vault: its folder, and whether BackThought was started for one folder only. */
+    vaultFolder: () => answer(post('/api/state')),
+    /** Open another vault, or start one (A-74). Every other tab locks, because the vault it showed is not the one in use. */
+    useVault: request => answer(post('/api/vault/use', request)).then(result => {
+      if (result.ok) {
+        generation++; // answers on their way are about the earlier vault
+        tabs.postMessage('locked');
+      }
+      return result;
+    }),
     /** Works without the passphrase. */
     stopImport: jobId => answer(post('/api/import/cancel', { jobId })).then(status),
     cancelImport: jobId => call('/api/import/cancel', { jobId }),

@@ -182,6 +182,8 @@ test('commands, default timeouts, --timeout bounds and filters', () => {
   assert.equal(pol.targetCollection, 'child/google-takeout/mail/2024');
   assert.equal(pol.childPrompts, false);
 
+  assert.equal(parse(['import', 'a.zip']).importSource, undefined);
+  assert.equal(parse(['import', 'a.zip', '--as', 'backthought-records']).importSource, 'backthought-records');
   const imp = parse(['import', 'archive.zip', '--profile', 'partner', '--collection', 'partner/custom/2024']);
   assert.equal(imp.importProfile, 'partner');
   assert.equal(imp.importCollection, 'partner/custom/2024');

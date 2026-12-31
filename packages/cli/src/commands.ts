@@ -55,6 +55,7 @@ export interface CommandRequest {
   targetCollection?: string;
   importProfile?: string;
   importCollection?: string;
+  importSource?: string;
   displayName?: string;
   basis?: string;
   note?: string;
@@ -1516,6 +1517,9 @@ export interface ImportSummary {
   runs: 1 | 2;
 }
 
+/** The archive held no item that the chosen importers know, not even a bad one. */
+const nothingRead = (s: ImportSummary): boolean => s.itemsAdded + s.itemsAlreadyPresent + s.itemsSkipped + s.itemsRefusedRedacted === 0;
+
 /** Design 4a.3 step 5: every archive item counted once. Skips, parts and entries come from the LAST run. */
 export function summarise(runA: ImportResult, runB: ImportResult | undefined, collectionsCreated: number): ImportSummary {
   const last = runB ?? runA;
@@ -1738,7 +1742,7 @@ async function importRun(
     return await importers.importArchive({
       archive,
       writer: counting,
-      importers: importers.DEFAULT_IMPORTERS,
+      importers: importers.importersFor(ctx.request.importSource)!, // the name was checked before the secret was read
       profile,
       // P-1 fix round 1 (B1): every name, explicit or default, must be `<profile>/...`.
       resolveCollection: ({ profile: itemProfile, source, sourceTs }) =>
@@ -1905,7 +1909,8 @@ async function importCommand(ctx: Context): Promise<void> {
       + `Skipped: ${summary.itemsSkipped}${reasons ? ` (${reasons})` : ''}.\n`
       + `${IMPORT_REFUSED_REDACTED_TEXT}: ${summary.itemsRefusedRedacted}.\n`
       + `Parts seen: ${summary.partsCount}. Unrecognised entries: ${summary.unrecognisedEntries}.\n`
-      + (summary.collectionsCreated > 0 ? `New collection keys: ${summary.collectionsCreated}.\n` : ''));
+      + (summary.collectionsCreated > 0 ? `New collection keys: ${summary.collectionsCreated}.\n` : '')
+      + (nothingRead(summary) ? 'Nothing in this file could be imported. Is it the right file? `backthought import --help` shows how to name its source.\n' : ''));
   });
 }
 

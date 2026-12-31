@@ -51,6 +51,7 @@ const PROFILE_KINDS = new Set<string>(['me', 'partner', 'child', 'other']);
 const CONSENT_KINDS = new Set<string>(['partner', 'child', 'other']);
 const CONSENT_BASES = new Set<string>(['exported-by-them', 'parent-or-guardian', 'shared-conversation', 'other']);
 const CADENCES = new Set<string>(['daily', 'weekly', 'monthly', 'manual']);
+const SOURCE_ID_RE = /^[a-z][a-z0-9-]{0,63}$/u;
 const COPY_LABEL_RE = /^[A-Za-z0-9._-]{1,32}$/u;
 
 interface BaseRequest {
@@ -73,7 +74,7 @@ export type ChildRequest =
   | (BaseRequest & { command: 'profile list' })
   | (BaseRequest & { command: 'consent record'; profile: ConsentSubjectKind; basis: ConsentBasis; note?: string })
   | (BaseRequest & { command: 'consent list' })
-  | (BaseRequest & { command: 'import'; path: string; profile: ProfileKind })
+  | (BaseRequest & { command: 'import'; path: string; profile: ProfileKind; source?: string })
   | (BaseRequest & ReadRequest);
 
 interface CommandSecretSpec {
@@ -308,7 +309,9 @@ export function childArguments(
       if (typeof request.profile !== 'string' || !PROFILE_KINDS.has(request.profile)) {
         throw new Error('invalid import profile');
       }
-      args.push(requireAbsolutePathOperand(request.path, 'archive path'), `--profile=${request.profile}`, '--timeout=604800');
+      if (request.source !== undefined && (typeof request.source !== 'string' || !SOURCE_ID_RE.test(request.source))) throw new Error('invalid import source');
+      args.push(requireAbsolutePathOperand(request.path, 'archive path'), `--profile=${request.profile}`, '--timeout=604800',
+        ...(request.source !== undefined ? [`--as=${request.source}`] : []));
       break;
     }
     case 'search':

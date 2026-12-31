@@ -16,6 +16,11 @@
       <code>backthought wizard</code>, and nothing you finished is lost.</p>
   </header>
   <main>
+    <div id="earlier-vault" class="callout" hidden>
+      <p id="earlier-text"></p>
+      <button class="secondary" type="button" id="earlier-back">Go back to my first vault</button>
+      <p id="earlier-status" role="status"></p>
+    </div>
     <nav aria-label="Steps">
       <ol id="steps">
         <li><button type="button" data-step="1" aria-current="step">1. Check</button></li>
@@ -273,26 +278,17 @@
 
     <section id="step-6" data-panel="6" hidden>
       <h2>6. First import</h2>
-      <div class="callout">
-        <h3>Google Takeout walkthrough</h3>
-        <ol id="takeout-walkthrough">
-          <li>Open takeout.google.com and sign in to the account you want to export.</li>
-          <li>Choose "Deselect all", then select only the products listed below.</li>
-          <li>Choose "Next step", then "Export once" and ".zip".</li>
-          <li>Google emails you when it's ready. This can take hours or days, and you can close BackThought while you wait.</li>
-          <li>Download every part before the link expires. Keep all parts in one folder.</li>
-          <li>Paste the path to that file or folder here.</li>
-        </ol>
-        <p><strong>Supported products in v1:</strong></p>
-        <ul id="takeout-products">
-          <li>Contacts — vCard (.vcf)</li>
-          <li>Calendar — iCalendar (.ics)</li>
-          <li>Mail — mbox (.mbox)</li>
-        </ul>
+      <p>BackThought imports files that you download yourself. It never signs in anywhere.</p>
+      <label for="import-source">Where does the file come from?</label>
+      <select id="import-source"><option value="">Choose where it comes from...</option></select>
+      <div id="import-how" class="callout" hidden>
+        <h3>How to get the file</h3>
+        <ol id="import-steps"></ol>
+        <p id="import-files"></p>
       </div>
 
       <form id="import-form">
-        <label for="import-path">Path to your Takeout .zip file or folder of parts</label>
+        <label for="import-path">Path to the .zip file, or to the folder with all its parts</label>
         <input type="text" id="import-path" autocomplete="off" spellcheck="false" placeholder="Paste the full path to your .zip file or folder">
 
         <label for="import-profile">Profile to import into</label>

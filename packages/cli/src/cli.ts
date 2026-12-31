@@ -600,6 +600,16 @@ export async function runCli(argv: readonly string[], options: RunOptions = {}):
     io.err(errorLine(mapped));
     return mapped.exit;
   }
+  if (run.importSource !== undefined) { // A-73: a wrong name is refused before any secret is asked for
+    const { IMPORT_SOURCES, importersFor } = await import('importers');
+    if (importersFor(run.importSource) === undefined) {
+      io.err(`BackThought can import from these sources:\n${IMPORT_SOURCES.map(source => `\n  --as ${source.id}: ${source.label}\n`
+        + source.steps.map((step, i) => `    ${i + 1}. ${step}\n`).join('') + `    Reads: ${source.files}.\n`).join('')}\n`);
+      const mapped = mapError(usage(`--as needs the name of a source: ${IMPORT_SOURCES.map(source => source.id).join(', ')}`));
+      io.err(errorLine(mapped));
+      return mapped.exit;
+    }
+  }
   let home: string;
   try {
     home = resolveHome(run.vault, env);
@@ -664,6 +674,7 @@ export async function runCli(argv: readonly string[], options: RunOptions = {}):
       rekeyCollection: run.rekeyCollection,
       importProfile: run.importProfile,
       importCollection: run.importCollection,
+      importSource: run.importSource,
       displayName: run.displayName,
       basis: run.basis,
       note: run.note,

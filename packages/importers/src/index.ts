@@ -90,19 +90,19 @@ export type { ReadVaultRecordFn } from './vault-state.js';
 export { importArchive, ImportError } from './pipeline.js';
 export type { ImportArchiveOptions, ImportErrorCode } from './pipeline.js';
 
-import { calendarDeriver, calendarImporter } from './importers/calendar.js';
-import { contactsDeriver, contactsImporter } from './importers/contacts.js';
-import { mailDeriver, mailImporter } from './importers/mail.js';
+export { IMPORT_SOURCES, importersFor } from './sources.js';
+export type { ImportSource } from './sources.js';
+
+import { calendarDeriver } from './importers/calendar.js';
+import { contactsDeriver } from './importers/contacts.js';
+import { mailDeriver } from './importers/mail.js';
 import type { Buffer } from 'node:buffer';
-import { formatRecord, RECORD_MIME, recordsImporters } from './importers/records.js';
+import { formatRecord, RECORD_MIME } from './importers/records.js';
+import { importersFor } from './sources.js';
 import type { Deriver, Importer } from './types.js';
 
-export const DEFAULT_IMPORTERS: readonly Importer[] = Object.freeze([
-  contactsImporter,
-  calendarImporter,
-  mailImporter,
-  ...recordsImporters,
-]);
+/** The importers that work without a chosen source: they match exact paths only. */
+export const DEFAULT_IMPORTERS: readonly Importer[] = Object.freeze([...importersFor()!]);
 
 export const DEFAULT_DERIVERS: readonly Deriver[] = Object.freeze([
   contactsDeriver,

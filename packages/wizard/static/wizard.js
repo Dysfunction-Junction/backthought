@@ -161,6 +161,14 @@ function applyState(state) {
     showUnlockBanner(false);
   }
 
+  const earlierBox = document.getElementById('earlier-vault');
+  if (earlierBox) {
+    earlierBox.hidden = !state.earlierHome;
+    document.getElementById('earlier-text').textContent = state.earlierHome
+      ? `You are setting up another vault. Your first vault stays as it is, in ${state.earlierHome}. BackThought keeps opening it until you confirm the recovery key of this one.` : '';
+  }
+  renderImportSources(state.importSources);
+
   const openApp = document.getElementById('open-app');
   if (openApp) openApp.hidden = !state.stepsUnlocked;
 
@@ -830,13 +838,48 @@ async function handleStepFiveContinue() {
 // Step 6: First import
 // ---------------------------------------------------------------------------
 
+let importSources = [];
+
+/** The source table (A-73) as the server gives it. It does not change while the page is open. */
+function renderImportSources(sources) {
+  const select = document.getElementById('import-source');
+  if (!select || importSources.length > 0 || !Array.isArray(sources)) return;
+  importSources = sources;
+  select.append(...sources.map(source => new Option(source.label, source.id)));
+}
+
+function showImportSource() {
+  const source = importSources.find(each => each.id === document.getElementById('import-source').value);
+  document.getElementById('import-how').hidden = !source;
+  document.getElementById('import-steps').replaceChildren(...(source ? source.steps : []).map(step => {
+    const line = document.createElement('li');
+    line.textContent = step;
+    return line;
+  }));
+  document.getElementById('import-files').textContent = source ? `BackThought reads: ${source.files}.` : '';
+}
+
+/** From an unfinished other vault back to the first one (A-74). The app's lock screen then asks for its passphrase. */
+async function handleEarlierVault() {
+  const status = document.getElementById('earlier-status');
+  try {
+    const res = await postJson('/api/vault/use', { mode: 'back' });
+    const data = await res.json();
+    if (data.ok) location.assign('/app');
+    else status.textContent = data.error || 'Could not go back.';
+  } catch {
+    status.textContent = 'The setup is not running any more. Run backthought wizard again.';
+  }
+}
+
 function renderImportSummary(summary) {
   const dl = document.getElementById('import-summary');
   if (!dl || !summary) return;
   dl.replaceChildren();
   addRow(dl, 'Items added', String(summary.itemsAdded ?? 0));
   addRow(dl, 'Already present', String(summary.itemsAlreadyPresent ?? 0));
-  addRow(dl, 'Skipped', String(summary.itemsSkipped ?? 0));
+  addRow(dl, 'Could not be read', String(summary.itemsSkipped ?? 0));
+  if (summary.itemsRefusedRedacted) addRow(dl, 'Refused, because you erased them before', String(summary.itemsRefusedRedacted));
   addRow(dl, 'Parts read', String(summary.partsCount ?? 0));
   dl.hidden = false;
 }
@@ -867,13 +910,20 @@ function stopImportPolling() {
   }
 }
 
+function keepPollingImport() {
+  if (importPollTimer === null && !stopped) importPollTimer = setInterval(() => { void pollImportStatus(); }, IMPORT_POLL_MS);
+}
+
 async function pollImportStatus() {
   const status = document.getElementById('step6-status');
   const startBtn = document.getElementById('import-start');
   const cancelBtn = document.getElementById('import-cancel');
   try {
     const res = await getJson('/api/import/status');
-    if (res.status !== 200) return;
+    if (res.status !== 200) {
+      keepPollingImport(); // no answer this time, also not to the first question: the import may well be running
+      return;
+    }
     const data = await res.json();
     const job = data.job;
     if (!job) {
@@ -896,7 +946,7 @@ async function pollImportStatus() {
             ? `Finalizing import... (${formatElapsed(job.elapsedMs)})`
             : `Importing... (${formatElapsed(job.elapsedMs)} elapsed)`;
       }
-      if (importPollTimer === null) importPollTimer = setInterval(() => { void pollImportStatus(); }, IMPORT_POLL_MS);
+      keepPollingImport();
       return;
     }
     stopImportPolling();
@@ -919,6 +969,7 @@ async function pollImportStatus() {
 
 async function handleStartImport(event) {
   event.preventDefault();
+  const sourceEl = document.getElementById('import-source');
   const pathEl = document.getElementById('import-path');
   const profEl = document.getElementById('import-profile');
   const warnBox = document.getElementById('import-path-warnings');
@@ -926,11 +977,17 @@ async function handleStartImport(event) {
   const startBtn = document.getElementById('import-start');
 
   if (warnBox) warnBox.hidden = true;
+  if (sourceEl && !sourceEl.value) {
+    if (status) status.textContent = 'Choose where the file comes from.';
+    sourceEl.focus();
+    return;
+  }
   if (startBtn) startBtn.disabled = true;
   if (status) status.textContent = 'Starting import...';
 
   try {
     const res = await postJson('/api/import', {
+      source: sourceEl ? sourceEl.value : undefined,
       path: pathEl ? pathEl.value : '',
       profile: profEl ? profEl.value : 'me',
     });
@@ -976,7 +1033,7 @@ async function handleImportLater() {
     const res = await postJson('/api/step/6/skip');
     const data = await res.json();
     if (data.ok) {
-      if (status) status.textContent = 'Setup complete. Run `backthought import <archive>` whenever your Takeout export arrives.';
+      if (status) status.textContent = 'Setup complete. Run `backthought import <archive>` whenever your export arrives, or use Import in the app.';
       renderStaleCopy(null, data.vaultStatus);
       if (data.state) applyState(data.state);
     }
@@ -1043,7 +1100,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('consent-retry-btn')?.addEventListener('click', () => { void handleConsentRetry(); });
   document.getElementById('step5-continue')?.addEventListener('click', () => { void handleStepFiveContinue(); });
 
+  document.getElementById('earlier-back')?.addEventListener('click', () => { void handleEarlierVault(); });
+
   // Step 6
+  document.getElementById('import-source')?.addEventListener('change', showImportSource);
   document.getElementById('import-form')?.addEventListener('submit', event => { void handleStartImport(event); });
   document.getElementById('import-cancel')?.addEventListener('click', () => { void handleCancelImport(); });
   document.getElementById('import-later')?.addEventListener('click', () => { void handleImportLater(); });

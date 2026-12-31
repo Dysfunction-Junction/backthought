@@ -72,6 +72,7 @@ node_modules/foundry-wizard/dist/copy-text.js
 node_modules/foundry-wizard/dist/import-path.js
 node_modules/foundry-wizard/dist/index.js
 node_modules/foundry-wizard/dist/open.js
+node_modules/foundry-wizard/dist/other-vault.js
 node_modules/foundry-wizard/dist/passphrase.js
 node_modules/foundry-wizard/dist/pointer.js
 node_modules/foundry-wizard/dist/read-side.js
@@ -102,6 +103,7 @@ node_modules/importers/dist/importers/records.js
 node_modules/importers/dist/index.js
 node_modules/importers/dist/json-scan.js
 node_modules/importers/dist/pipeline.js
+node_modules/importers/dist/sources.js
 node_modules/importers/dist/types.js
 node_modules/importers/dist/vault-state.js
 node_modules/importers/package.json

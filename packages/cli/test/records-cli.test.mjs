@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { IMPORT_SOURCES } from 'importers';
 import { writeZipArchive } from 'importers/fixtures';
 import { decodeRecoveryKey, openVaultReplay } from 'vault';
 import { initVault, PASSPHRASE, runBin, runInline, scratch } from './helpers.mjs';
@@ -137,4 +138,16 @@ test('real sizes through the real program: long lines, a hostile unknown field, 
   const many = await h.zip('many.zip', { 'messages/a': Array.from({ length: 300 }, (_, i) => record(`m${i}`, { text: `Message ${i}` })).join('\n') });
   assert.deepEqual(counts(await h.json(['import', many])), [300, 0, 0, 0]);
   assert.deepEqual(counts(await h.json(['import', many])), [0, 300, 0, 0]);
+});
+
+test('A-73: `--as` names the source; an unknown name lists the sources before any secret, and a wrong source reads nothing', async t => {
+  const h = await home(t);
+  const path = await h.zip('records.zip', { 'notes/a': `${record('one')}\n` });
+  assert.deepEqual(counts(await h.json(['import', path, '--as', 'google-takeout'])), [0, 0, 0, 0]);
+  assert.match(await h.run(['import', path, '--as', 'google-takeout']), /Nothing in this file could be imported/u);
+  assert.deepEqual(counts(await h.json(['import', path, '--as', 'backthought-records'])), [1, 0, 0, 0]);
+  assert.deepEqual(counts(await h.json(['import', path])), [0, 1, 0, 0], 'recognised without a name too');
+  const wrong = await runInline(h.dir, ['import', path, '--as', 'nonsense', '--vault', h.vault, '--passphrase-stdin'], { stdin: '' });
+  assert.equal(wrong.code, 1);
+  for (const { id, label } of IMPORT_SOURCES) assert.ok(wrong.stderr.includes(`--as ${id}: ${label}`));
 });
