@@ -173,6 +173,22 @@ interface OpenStream {
   bytes: number;
 }
 
+/** A stored blob that a new one could equal: same key, same length. */
+interface BlobCandidate extends VaultRecordLocation {
+  /**
+   * A-75: the first 48 bits of the blob's id, once this writer has written or read the record. It lives only in this
+   * writer's memory. It can only skip a record that differs; a duplicate is always read and compared by its whole id.
+   */
+  prefix: number | undefined;
+}
+
+let blobIdPrefix = (id: string): number => Number.parseInt(id.slice(0, 12), 16);
+
+/** @internal Test-only: another prefix function, to force two different blobs onto one prefix. */
+export function setBlobIdPrefixForTest(prefix: ((id: string) => number) | undefined): void {
+  blobIdPrefix = prefix ?? (id => Number.parseInt(id.slice(0, 12), 16));
+}
+
 export class VaultWriter {
   readonly #directory: string;
   readonly #open: string;
@@ -183,7 +199,7 @@ export class VaultWriter {
   readonly #scanner = new StreamScanner();
   readonly #streams = new Map<1 | 2, OpenStream>();
   readonly #dirty = new Set<string>();
-  readonly #blobCandidates = new Map<string, VaultRecordLocation[]>();
+  readonly #blobCandidates = new Map<string, BlobCandidate[]>();
   #position: ChainPosition = GENESIS;
   #last = 0;
   #totalBytes = 0;
@@ -319,6 +335,7 @@ export class VaultWriter {
   release(): void {
     if (this.#state === 'released') return;
     check(this.#state !== 'running');
+    this.#blobCandidates.clear();
     this.#lock.close();
     this.#state = 'released';
   }
@@ -350,7 +367,7 @@ export class VaultWriter {
     try {
       const id = blobId(identityKey, item.plaintext);
       const duplicate = this.#findBlob(item.keyId, id, recordLength(item.plaintext.length), identityKey, encryptionKey);
-      const location = duplicate ?? this.#append(2, item.keyId, 0, item.plaintext);
+      const location = duplicate ?? this.#append(2, item.keyId, 0, item.plaintext, blobIdPrefix(id));
       return { type: 'blob', id, duplicate: duplicate !== undefined, location };
     } finally {
       encryptionKey.fill(0);
@@ -358,10 +375,10 @@ export class VaultWriter {
     }
   }
 
-  #indexBlob(keyId: string, length: number, location: VaultRecordLocation): void {
+  #indexBlob(keyId: string, length: number, location: VaultRecordLocation, prefix?: number): void {
     const indexKey = `${keyId}:${length}`;
     const candidates = this.#blobCandidates.get(indexKey);
-    const candidate = { ...location };
+    const candidate: BlobCandidate = { ...location, prefix };
     if (candidates) candidates.push(candidate);
     else this.#blobCandidates.set(indexKey, [candidate]);
   }
@@ -370,7 +387,9 @@ export class VaultWriter {
     const candidates = this.#blobCandidates.get(`${keyId}:${length}`);
     if (!candidates) return undefined;
     const header = Buffer.alloc(HEADER_BYTES);
+    const wanted = blobIdPrefix(id);
     for (const location of candidates) {
+      if (location.prefix !== undefined && location.prefix !== wanted) continue;
       const directory = location.segment > this.#position.segment ? this.#open : this.#segmentPath(location.segment);
       const matches = streamFile(join(directory, location.stream), (fd, size) => {
         check(location.offset < size, 'LENGTH');
@@ -381,14 +400,16 @@ export class VaultWriter {
         this.#scanner.frames(fd, record, undefined, {
           vaultId: this.#unlocked.keyring.vault_id, key, consume: bytes => { hash.update(bytes); },
         });
-        return hash.digest('hex') === id;
+        const found = hash.digest('hex');
+        location.prefix = blobIdPrefix(found);
+        return found === id;
       });
-      if (matches) return { ...location };
+      if (matches) return { segment: location.segment, stream: location.stream, offset: location.offset };
     }
     return undefined;
   }
 
-  #append(type: 1 | 2, keyId: string, sequence: number, plaintext: Buffer): VaultRecordLocation {
+  #append(type: 1 | 2, keyId: string, sequence: number, plaintext: Buffer, prefix?: number): VaultRecordLocation {
     const length = recordLength(plaintext.length);
     const key = this.#unlocked.collectionEncryptionKey(keyId);
     let encoded: Buffer;
@@ -429,7 +450,7 @@ export class VaultWriter {
     this.#totalBytes += length;
     const location = { segment, stream: stream.name, offset };
     if (type === 1) this.#last = sequence;
-    else this.#indexBlob(keyId, length, location);
+    else this.#indexBlob(keyId, length, location, prefix);
     if (this.#totalBytes >= SEGMENT_CAP) this.#seal();
     return location;
   }
