@@ -84,19 +84,26 @@ export {
 } from './importers/records.js';
 export type { RecordCategory } from './importers/records.js';
 
+export { CHROME_HISTORY_MIME, CHROME_SOURCE_ID, chromeImporter, formatChromeHistory } from './importers/chrome.js';
+export { FACEBOOK_MESSAGES_MIME, FACEBOOK_SOURCE_ID, facebookImporter, facebookThreads, formatFacebookMessages } from './importers/facebook.js';
+export { formatMarkdown, MARKDOWN_MIME, MARKDOWN_SOURCE_ID, markdownImporter } from './importers/markdown.js';
+
 export { computeBlobId, deriveCollectionIdKey, loadExistingItemKeys, tombstoneDigest } from './vault-state.js';
 export type { ReadVaultRecordFn } from './vault-state.js';
 
 export { importArchive, ImportError } from './pipeline.js';
 export type { ImportArchiveOptions, ImportErrorCode } from './pipeline.js';
 
-export { IMPORT_SOURCES, importersFor } from './sources.js';
+export { archiveFor, IMPORT_SOURCES, importersFor } from './sources.js';
 export type { ImportSource } from './sources.js';
 
 import { calendarDeriver } from './importers/calendar.js';
 import { contactsDeriver } from './importers/contacts.js';
 import { mailDeriver } from './importers/mail.js';
 import type { Buffer } from 'node:buffer';
+import { CHROME_HISTORY_MIME, formatChromeHistory } from './importers/chrome.js';
+import { FACEBOOK_MESSAGES_MIME, formatFacebookMessages } from './importers/facebook.js';
+import { formatMarkdown, MARKDOWN_MIME } from './importers/markdown.js';
 import { formatRecord, RECORD_MIME } from './importers/records.js';
 import { importersFor } from './sources.js';
 import type { Deriver, Importer } from './types.js';
@@ -114,6 +121,9 @@ export const DEFAULT_DERIVERS: readonly Deriver[] = Object.freeze([
  * A-72: the text of the item types that `describe.ts` renders, by MIME type. The indexed text of a type must not change
  * without a new `DERIVER_VERSION` in the command line. `truncated`: the bytes are the start of a larger item.
  */
-export const DESCRIBED_TYPES: ReadonlyMap<string, (bytes: Buffer, truncated: boolean) => string> = new Map([
+export const DESCRIBED_TYPES: ReadonlyMap<string, (bytes: Buffer, truncated: boolean, mime: string | null) => string> = new Map([
   [RECORD_MIME, formatRecord],
+  [CHROME_HISTORY_MIME, formatChromeHistory],
+  [FACEBOOK_MESSAGES_MIME, formatFacebookMessages],
+  [MARKDOWN_MIME, formatMarkdown],
 ]);

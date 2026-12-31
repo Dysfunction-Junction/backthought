@@ -118,8 +118,9 @@ one-time link, and exits when you close the tab. It walks through six steps:
    (exFAT, NTFS, or ext4; FAT32 is refused) and reminder schedule.
 5. **People and consent:** Keep the default `me` profile or add `partner`,
    `child`, or `other` with a plain-language consent basis.
-6. **First import (`backthought import`):** Paste the full local path to a Google
-   Takeout `.zip` file or folder of numbered `.zip` parts.
+6. **First import (`backthought import`):** Choose what you want to import, follow the
+   steps to get the file, and paste its full local path. [Import your data](#import-your-data)
+   lists the sources.
 
 Command-line equivalent for creating a vault and importing directly:
 
@@ -127,6 +128,64 @@ Command-line equivalent for creating a vault and importing directly:
 backthought init
 backthought import /path/to/takeout.zip
 ```
+
+### Import your data
+
+BackThought reads files that you download yourself. It never signs in to a service and never uses the
+internet. The Import screen shows the steps for each source.
+
+| Source | Name for `--as` | What it reads |
+|---|---|---|
+| Google | `google-takeout` | Mail, Calendar, Contacts and Chrome history, from takeout.google.com |
+| Facebook messages | `facebook-messages` | The messages, from an export in JSON format |
+| Notes in Markdown files | `markdown-notes` | The `.md` files in a `.zip` of your notes folder, for example from Obsidian |
+| Records file | `backthought-records` | A file that another program made (see below) |
+
+```sh
+backthought import /path/to/takeout.zip
+backthought import /path/to/notes.zip --as markdown-notes
+```
+
+Without `--as`, BackThought recognises every source except Markdown notes by itself. You can import the same
+file twice: nothing is added the second time. After an import you see how many items were added, were already
+there, were refused or could not be read.
+
+- **Chrome history:** one item for each day.
+- **Facebook messages:** one item for each chat and month. Chats with end-to-end encryption can be missing from
+  the file that Facebook gives you.
+- **Markdown notes:** one item for each note. The title is its first heading or its file name. It has a date only
+  when `date` or `created` stands at the top of the note, between two lines with `---`.
+
+[LIMITS.md](LIMITS.md#6-imports) says what an import does not do.
+
+#### The records file
+
+You can write a converter for any other app. It makes one `.zip` file that BackThought can import.
+
+- The files in the zip have the path `backthought-records/v1/<category>/<any name>.jsonl`.
+- The category is one of `messages`, `calls`, `notes`, `browsing`, `contacts`, `documents`, `other`.
+- Each file is UTF-8 text with one JSON object on each line. A line ends with a line feed (LF) and has at most
+  8 MiB. One line is one item. There are no empty lines.
+
+| Field | Required | Value |
+|---|---|---|
+| `v` | yes | `1` |
+| `id` | yes | 1 to 200 characters: `A-Z a-z 0-9 . _ : -`. The same record must always get the same id. |
+| `title` | yes | 1 to 300 characters on one line |
+| `text` | yes | The text to read and search. It can be empty. |
+| `time` | no | `2024-03-10T08:30:00Z` (UTC) or a day, `2024-03-10` |
+| `origin` | no | Where it comes from, up to 100 characters on one line |
+| `people` | no | A list of up to 50 names with up to 200 characters each |
+| `sensitivity` | no | `public`, `personal`, `private`, `clinical`, `child` or `secret`. It can only raise the level that BackThought gives the item. |
+
+BackThought keeps other fields in the stored item and does not use them. Example:
+
+```json
+{"v":1,"id":"call:1042","title":"Call with Nora","time":"2024-03-10T08:30:00Z","people":["Nora"],"text":"About the garden."}
+```
+
+A line that breaks a rule is counted as an error, and the import goes on. If a line changes, even by one space,
+it is a new item. So write the same record in the same way each time.
 
 ## 3. Search
 
@@ -138,11 +197,16 @@ Double-click the BackThought icon, or run:
 backthought open
 ```
 
-Enter your passphrase. Then you can search, scroll the timeline, read an item, and import another
-Takeout export. The page is served by your own computer (`127.0.0.1`) and loads nothing from the internet.
+Enter your passphrase. Then you can search, scroll the timeline, read an item, and import
+more files. The page is served by your own computer (`127.0.0.1`) and loads nothing from the internet.
 Mail and other items are shown as plain text, so nothing in them can run or load.
 
-- **Show only** limits the search and the timeline to mail, calendar or contacts. A whole calendar is one item.
+- **Show only** limits the search and the timeline to one kind, for example mail, messages or notes. A whole calendar is one item.
+- **Hide sensitive records** is on each time you unlock. It leaves items at the levels secret, child and clinical out
+  of the search and the timeline, and a line says that some are hidden. It is for the screen only, for example when
+  someone sits next to you. It is not a lock: whoever has your passphrase can turn it off.
+- **Use another vault** on the lock screen opens a different vault or makes a new one in an empty folder. Your first
+  vault stays as it is, and you can go back to it in the same way.
 - **Lock now** clears the page and forgets the passphrase. BackThought also locks itself after 15 minutes without
   use, and when you close the tab. A lock in one tab locks the others.
 - **An import goes on after a lock** and when you close the tab, and stops by itself when it is done. Unlock again
@@ -164,6 +228,9 @@ Type plain words. A result holds all of them, and the last word also finds longe
 start with it (`kay` finds "kayak"). Punctuation does not matter. For a raw SQLite FTS5
 expression, add `--fts`: `backthought search "invoice NOT draft" --fts`.
 
+Add `--source` to see one source only, and repeat it for more: `--source records/calls --source facebook/messages`.
+Add `--hide-sensitive` to `search` or `timeline` to leave out items at the levels secret, child and clinical.
+
 Every result shows its own date, source, and event number. An item without a date shows
 `imported` and the import date. `--from` and `--until` filter by the item's own date and leave
 out items without one. To filter by import date, use `--imported-from` and `--imported-until`.
@@ -181,7 +248,7 @@ backthought show 42
 
 The timeline shows 50 items at a time and then prints the `--before` value for the next page.
 `--undated` also lists items without a date, at the end. `show` prints the readable text. It
-removes HTML from mail, calendar and contact items, and keeps a plain text item as it was written.
+removes HTML from mail, calendar and contact items, and keeps a plain text item or a Markdown note as it was written.
 An all-day calendar event shows its days, with the last day included. A calendar time that ends in
 `Z` is UTC; any other is the local time that the calendar holds, with its time zone when it names one.
 The timeline and the date filters still [read such a time as UTC](LIMITS.md#5-calendar-times).

@@ -181,3 +181,8 @@ declare module 'node:zlib' {
   export function deflateRawSync(buf: Uint8Array, options?: ZlibOptions): Buffer;
   export function crc32(data: Uint8Array | string, value?: number): number;
 }
+
+declare class TextDecoder {
+  constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean });
+  decode(input?: Uint8Array): string;
+}

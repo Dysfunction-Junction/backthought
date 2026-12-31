@@ -95,12 +95,17 @@ node_modules/importers/dist/archive/zip-reader.js
 node_modules/importers/dist/defaults.js
 node_modules/importers/dist/describe.js
 node_modules/importers/dist/importers/calendar.js
+node_modules/importers/dist/importers/chrome.js
 node_modules/importers/dist/importers/contacts.js
 node_modules/importers/dist/importers/content-line.js
 node_modules/importers/dist/importers/errors.js
+node_modules/importers/dist/importers/facebook.js
+node_modules/importers/dist/importers/grouped.js
 node_modules/importers/dist/importers/mail.js
+node_modules/importers/dist/importers/markdown.js
 node_modules/importers/dist/importers/records.js
 node_modules/importers/dist/index.js
+node_modules/importers/dist/json-list.js
 node_modules/importers/dist/json-scan.js
 node_modules/importers/dist/pipeline.js
 node_modules/importers/dist/sources.js

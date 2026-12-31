@@ -18,10 +18,10 @@ const SOURCES = {
   mail: ['google-takeout/mail'],
   calendar: ['google-takeout/calendar'],
   contacts: ['google-takeout/contacts', 'records/contacts'],
-  messages: ['records/messages'],
+  messages: ['facebook/messages', 'records/messages'],
   calls: ['records/calls'],
-  notes: ['records/notes'],
-  browsing: ['records/browsing'],
+  notes: ['notes/markdown', 'records/notes'],
+  browsing: ['google-takeout/chrome', 'records/browsing'],
   documents: ['records/documents'],
   other: ['records/other'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;

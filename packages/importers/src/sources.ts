@@ -6,10 +6,13 @@
  * Everything is a file that the person downloads. BackThought never signs in anywhere and never uses the network.
  */
 import { calendarImporter } from './importers/calendar.js';
+import { chromeImporter } from './importers/chrome.js';
 import { contactsImporter } from './importers/contacts.js';
+import { facebookImporter, facebookThreads } from './importers/facebook.js';
 import { mailImporter } from './importers/mail.js';
+import { markdownImporter } from './importers/markdown.js';
 import { recordsImporters } from './importers/records.js';
-import type { Importer } from './types.js';
+import type { Archive, Importer } from './types.js';
 
 export interface ImportSource {
   /** The name for `import --as <id>` and for the pages. */
@@ -20,6 +23,8 @@ export interface ImportSource {
   /** Which files of the export are read. */
   readonly files: string;
   readonly importers: readonly Importer[];
+  /** Another view of the archive, for a source that spreads one thing over several files. */
+  readonly view?: (archive: Archive) => Archive;
   /** True: also used without `--as`, because its paths inside the zip are exact. */
   readonly automatic: boolean;
 }
@@ -27,17 +32,43 @@ export interface ImportSource {
 export const IMPORT_SOURCES: readonly ImportSource[] = Object.freeze([
   {
     id: 'google-takeout',
-    label: 'Google: Mail, Calendar and Contacts',
+    label: 'Google: Mail, Calendar, Contacts and Chrome history',
     steps: [
       'Open takeout.google.com and sign in to the account you want to export.',
-      'Choose "Deselect all". Then choose Mail, Calendar and Contacts.',
+      'Choose "Deselect all". Then choose Mail, Calendar, Contacts and Chrome.',
       'Choose "Next step", then "Export once" and ".zip".',
       'Google sends you an email when it is ready. This can take hours or days, and you can close BackThought while you wait.',
       'Download every part before the link expires. Keep all parts in one folder.',
     ],
-    files: 'Mail (.mbox), Calendar (.ics) and Contacts (.vcf), in the .zip files from Google',
-    importers: [contactsImporter, calendarImporter, mailImporter],
+    files: 'Mail (.mbox), Calendar (.ics), Contacts (.vcf) and the Chrome history (History.json), in the .zip files from Google',
+    importers: [contactsImporter, calendarImporter, mailImporter, chromeImporter],
     automatic: true,
+  },
+  {
+    id: 'facebook-messages',
+    label: 'Facebook: Messages',
+    steps: [
+      'On facebook.com, open "Settings & privacy", then "Settings", then "Accounts Center".',
+      'Choose "Your information and permissions", then the download or export of your information.',
+      'Choose only Messages. Set the format to JSON (not HTML) and the dates to all time.',
+      'Facebook tells you when the file is ready. Download it before the link expires. If there are several .zip files, import each one.',
+      'Chats with end-to-end encryption can be missing from this file.',
+    ],
+    files: 'The messages (message_1.json and so on) in the .zip file from Facebook. Pictures and other files are not read.',
+    importers: [facebookImporter],
+    view: facebookThreads,
+    automatic: true,
+  },
+  {
+    id: 'markdown-notes',
+    label: 'Notes in Markdown files, for example Obsidian',
+    steps: [
+      'Find the folder with your notes. In Obsidian this is the folder of your vault.',
+      'Make a .zip file of the whole folder. On Windows: right-click the folder, then "Compress to" and "ZIP file".',
+    ],
+    files: 'The .md files in the .zip file. Pictures, other files, and the folders .obsidian and .trash are not read.',
+    importers: [markdownImporter],
+    automatic: false,
   },
   {
     id: 'backthought-records',
@@ -57,4 +88,10 @@ export const IMPORT_SOURCES: readonly ImportSource[] = Object.freeze([
 export function importersFor(sourceId?: string): readonly Importer[] | undefined {
   if (sourceId === undefined) return IMPORT_SOURCES.filter(source => source.automatic).flatMap(source => source.importers);
   return IMPORT_SOURCES.find(source => source.id === sourceId)?.importers;
+}
+
+/** The archive as the chosen source (or every automatic source) must see it. Give this to `importArchive`. */
+export function archiveFor(archive: Archive, sourceId?: string): Archive {
+  return IMPORT_SOURCES.filter(source => (sourceId === undefined ? source.automatic : source.id === sourceId))
+    .reduce((seen, source) => source.view?.(seen) ?? seen, archive);
 }

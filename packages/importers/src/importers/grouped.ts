@@ -1,0 +1,83 @@
+/**
+ * @file importers/grouped.ts
+ * What the importers of long lists share (A-77): the list of a file, grouped by day or month, as items. An element that
+ * cannot be stored is counted as an error and the import goes on. A message never quotes an element.
+ */
+import { Buffer, isUtf8 } from 'node:buffer';
+import type { ArchiveEntry, ItemErrorCode, RawItem, SplitOptions } from '../types.js';
+import { DEFAULT_MAX_ITEM_BYTES } from '../defaults.js';
+import { ElementGroups, readJsonList } from '../json-list.js';
+import type { ElementGroup } from '../json-list.js';
+import { isJsonValue } from '../json-scan.js';
+import { ownedCopyStream } from './calendar.js';
+import { ItemSkipError } from './errors.js';
+
+/** The longest list element: its item must stay inside the 8 MiB that the search text is made from. */
+export const MAX_ELEMENT_BYTES = 4 * 1024 * 1024;
+
+export interface GroupedSource {
+  readonly source: string;
+  readonly list: string;
+  readonly mime: string;
+  readonly tags: string[];
+  /** The group of one element, for example its day. `undated` when it has no usable time. */
+  keyOf(element: Buffer): string;
+  /** The item of one group. It owns `elements` and wipes them. */
+  itemOf(group: ElementGroup): { bytes: Buffer; path: string; sourceTs?: string };
+}
+
+/** `files`: the parts of one list, in order. One broken part does not hide the next one. */
+export async function* splitGrouped(files: readonly ArchiveEntry[], source: GroupedSource, options?: SplitOptions): AsyncGenerator<RawItem> {
+  const limit = Math.min(MAX_ELEMENT_BYTES, options?.maxItemBytes ?? DEFAULT_MAX_ITEM_BYTES);
+  const refuse = (entry: ArchiveEntry, code: ItemErrorCode, number: number, reason: string, observedBytes?: number): void => {
+    const info = {
+      code, source: source.source, entryPath: entry.path, itemPath: `${entry.path}:${number}`, message: `${entry.path}, entry ${number}: ${reason}`,
+      ...(observedBytes !== undefined ? { limitBytes: limit, observedBytes } : {}),
+    };
+    if (options?.onItemError === undefined) throw new ItemSkipError(info);
+    options.onItemError(info);
+  };
+  const groups = new ElementGroups();
+  function* items(closed: readonly ElementGroup[]): Generator<RawItem> {
+    for (const group of closed) {
+      const { bytes, path, sourceTs } = source.itemOf(group);
+      const stream = ownedCopyStream(bytes);
+      let resumed = false;
+      try {
+        yield { bytes: stream, bytesHandedOver: true, path, mime: source.mime, ...(sourceTs !== undefined ? { sourceTs } : {}), tags: source.tags };
+        resumed = true;
+      } finally {
+        if (!resumed) stream.destroy();
+      }
+    }
+  }
+  try {
+    for (const entry of files) {
+      let number = 0;
+      let lists = false;
+      for await (const part of readJsonList(entry.open(), { list: source.list, maxElementBytes: limit })) {
+        if (part.kind === 'list') {
+          lists = true;
+        } else if (part.kind === 'broken') {
+          lists = true;
+          refuse(entry, 'LIST_BROKEN', number + 1, 'The file is damaged or is not complete from here on. What stands before it was read.');
+        } else if (part.kind === 'too-long') {
+          number++;
+          refuse(entry, 'ENTRY_TOO_LONG', number, `The entry is longer than ${limit} bytes.`, part.size);
+        } else if (part.kind === 'element') {
+          number++;
+          if (!isUtf8(part.bytes) || !isJsonValue(part.bytes)) {
+            part.bytes.fill(0);
+            refuse(entry, 'ENTRY_NOT_JSON', number, 'The entry is not JSON in UTF-8.');
+            continue;
+          }
+          yield* items(groups.add(source.keyOf(part.bytes), part.bytes));
+        }
+      }
+      if (!lists) refuse(entry, 'LIST_MISSING', 0, `The file has no list "${source.list}".`);
+    }
+    yield* items(groups.finish());
+  } finally {
+    groups.drop();
+  }
+}

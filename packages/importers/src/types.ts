@@ -30,7 +30,12 @@ export type ItemErrorCode =
   /** A-72, one line of a records file: longer than 8 MiB, not one JSON object in UTF-8, or a field that breaks a rule. */
   | 'RECORD_TOO_LONG'
   | 'RECORD_NOT_JSON'
-  | 'RECORD_BAD_FIELD';
+  | 'RECORD_BAD_FIELD'
+  /** A-77, a file with one long list: it has no such list, it is damaged, or one entry is too long or no JSON in UTF-8. */
+  | 'LIST_MISSING'
+  | 'LIST_BROKEN'
+  | 'ENTRY_TOO_LONG'
+  | 'ENTRY_NOT_JSON';
 
 /** Structured record of a single skipped or malformed item encountered during import. */
 export interface ItemErrorInfo {

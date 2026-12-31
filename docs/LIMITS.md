@@ -100,3 +100,26 @@ BackThought does not convert time zones. When a calendar gives a time with a zon
 (`America/Chicago`) or with no zone, `backthought show` prints the local time as the calendar
 holds it. The item date of that calendar, its place in the timeline and the date filters read
 the same time as UTC, so they can be off by some hours, and near midnight by one day.
+
+## 6. Imports
+
+- **Only new entries are added, but a changed one is a second item.** A newer export of the same
+  web history or chat adds the new days and months. A day or month that was not complete in the
+  first export is then there twice: once as it was, and once complete. BackThought never changes
+  an item that is stored.
+- **Days and months are in UTC.** A web visit or message near midnight can be in the item of the
+  day or month before or after.
+- **Errors are counted.** A part of a file that is damaged or too long is not stored, and the
+  import shows how many there were. The limit is 8 MiB for a line of a records file and 4 MiB for
+  a web visit or chat message.
+- **Search holds the first 1 MiB of text of one item**, and at most 1,024 pieces of 800 characters.
+  The vault holds all of it.
+- **Pictures, videos and other files** of a Facebook export or a notes folder are not imported.
+- **A zip file that is packed more than 100 to 1** is refused, as protection against files that are
+  made to fill a disk. If your own file has so much repeated text, pack it without compression.
+
+## 7. The switch "Hide sensitive records"
+
+It changes only what search and the timeline show on the screen. It is not a lock. Whoever has your
+passphrase can turn it off and can read everything. BackThought sets the levels with simple rules
+and with what an import file says, so a sensitive item can have a lower level and stay visible.

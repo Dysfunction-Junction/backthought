@@ -194,3 +194,21 @@ export function stringOf(bytes: Buffer, span: JsonSpan | undefined): string | un
   if (span === undefined || bytes[span.start] !== QUOTE) return undefined;
   return (parseSpan(bytes, span) as string).toWellFormed();
 }
+
+/** True when the bytes are exactly one JSON value, with white space around it allowed. */
+export function isJsonValue(bytes: Buffer): boolean {
+  try {
+    return space(bytes, value(bytes, 0)) === bytes.length;
+  } catch (error) {
+    if (error instanceof JsonScanError) return false;
+    throw error;
+  }
+}
+
+/** The number in a span, also when it is written as text. Undefined: it is something else. */
+export function numberOf(bytes: Buffer, span: JsonSpan | undefined): number | undefined {
+  if (span === undefined || span.end - span.start > 32) return undefined;
+  const found = parseSpan(bytes, span);
+  if (typeof found === 'number') return found;
+  return typeof found === 'string' && /^\d{1,20}$/u.test(found) ? Number(found) : undefined;
+}

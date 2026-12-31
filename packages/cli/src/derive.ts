@@ -226,9 +226,9 @@ export function displayText(parsers: Parsers, mime: string | null, frames: Itera
   }
 }
 
-/** A-70: text for display. Markup in a plain text item is what its author wrote, so it stays; other types lose HTML. */
+/** A-70: text for display. Markup in plain text or a Markdown note is what its author wrote, so it stays; other types lose HTML. */
 export function shownText(mime: string | null, text: string): string {
-  return mediaType(mime) === 'text/plain' ? text : withoutHtml(text);
+  return ['text/plain', 'text/markdown'].includes(mediaType(mime)) ? text : withoutHtml(text);
 }
 
 /**
@@ -295,7 +295,7 @@ function renderItem(
   if (!described && !['message/rfc822', 'text/vcard', 'text/calendar', 'text/plain'].includes(type)) return false;
   try {
     if (described) {
-      budget.add(described(bytes, truncated));
+      budget.add(described(bytes, truncated, mime));
     } else if (type === 'message/rfc822') {
       const mail = parsers.parseEmailMessage(bytes);
       const head = [`Subject: ${mail.subject}`];

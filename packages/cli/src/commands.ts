@@ -1745,7 +1745,7 @@ async function importRun(
     ctx.importTombstones = lookup.tombstones;
     stall(ctx.hooks);
     return await importers.importArchive({
-      archive,
+      archive: importers.archiveFor(archive, ctx.request.importSource),
       writer: counting,
       importers: importers.importersFor(ctx.request.importSource)!, // the name was checked before the secret was read
       profile,

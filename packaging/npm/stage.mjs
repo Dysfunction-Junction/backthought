@@ -41,7 +41,7 @@ for (const file of allowed) {
   mkdirSync(dirname(destination), { recursive: true });
   if (file === 'package.json') {
     const manifest = {
-      name: 'backthought', version: '0.2.0', private: true, license: 'MIT',
+      name: 'backthought', version: '0.3.0', private: true, license: 'MIT',
       type: 'module', engines: { node: '24.x' }, os: ['win32', 'linux'], cpu: ['x64'],
       bin: { backthought: 'bin/backthought.mjs' }, dependencies, bundleDependencies: Object.keys(sources),
     };
