@@ -264,6 +264,13 @@ export function mapError(
       exit: 2,
     };
   }
+  // A-70: what the person typed, not the index, is wrong.
+  if (named(error, 'IndexError') && error.code === 'QUERY') {
+    return { code: 'USAGE', message: 'the --fts expression is not valid; leave out --fts to search for plain words', exit: 1 };
+  }
+  if (named(error, 'IndexError') && error.code === 'QUERY_WORDS') {
+    return { code: 'USAGE', message: 'a search takes at most 100 words', exit: 1 };
+  }
   if (named(error, 'IndexError') || named(error, 'OutdatedSchemaError')) {
     return { code: error.code, message: INDEX_MESSAGES[error.code] ?? 'the index reported an error', exit: 2 };
   }

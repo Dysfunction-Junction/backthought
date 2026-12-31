@@ -7,12 +7,16 @@
 import { parseArgs } from 'node:util';
 import type { ParseArgsOptionConfig } from 'node:util';
 import { guardSecretInput } from 'vault';
+import type { TimelineCursor } from 'foundry-index';
 import { CliError, ERASE_REFUSALS, usage } from './errors.ts';
 
 export type CommandName =
   | 'init'
   | 'import'
   | 'search'
+  // D-28, A-70: the read side of the app screen.
+  | 'timeline'
+  | 'show'
   | 'vault verify'
   | 'vault verify-recovery'
   | 'index rebuild'
@@ -60,6 +64,8 @@ export const DEFAULT_TIMEOUTS: Readonly<Record<CommandName, number>> = {
   // P-2c1b: a rekey ends with a full index rebuild, so it gets the rebuild's limit.
   'vault rekey': 21600,
   'search': 120,
+  'timeline': 120,
+  'show': 120,
   'profile add': 120,
   'profile list': 120,
   'consent record': 120,
@@ -102,7 +108,7 @@ interface CommandSpec {
    * `subject`: `erase status` takes a profile or a `<profile>/<name>` collection. `seqs`: `redact` takes one or more
    * event sequence numbers; `seq`: `redact status` takes one.
    */
-  positional?: 'path' | 'query' | 'profile' | 'collection' | 'target' | 'output' | 'subject' | 'seqs' | 'seq';
+  positional?: 'path' | 'query' | 'item' | 'profile' | 'collection' | 'target' | 'output' | 'subject' | 'seqs' | 'seq';
   options: readonly string[];
   keyed: boolean;
 }
@@ -110,6 +116,14 @@ interface CommandSpec {
 const COMMON = ['vault', 'timeout', 'debug', 'help'] as const;
 const CREDENTIAL = ['passphrase-stdin', 'recovery-key-stdin'] as const;
 const FILTERS = ['from', 'until', 'source', 'profile', 'collection', 'tier', 'limit'] as const;
+const TIMELINE_FILTERS = ['from', 'until', 'source', 'profile', 'collection', 'limit'] as const;
+/** A-70: `imported-*` filter the import time; `sort` orders a search; `before` is the cursor of the next timeline page. */
+const READ_STRING_OPTIONS = ['sort', 'imported-from', 'imported-until', 'before'] as const;
+/**
+ * A-70: `fts`: the query is a raw FTS5 expression. `undated`: also list items without a date. A `*-stdin` flag reads
+ * that value from stdin line 2, after the credential on line 1, so it never appears in the process arguments.
+ */
+const READ_BOOLEAN_OPTIONS = ['fts', 'undated', 'query-stdin', 'id-stdin', 'before-stdin'] as const;
 const P1_STRING_OPTIONS = ['display-name', 'basis', 'note', 'child-prompts'] as const;
 const P3_STRING_OPTIONS = ['label', 'copy', 'anchor-svg', 'cadence', 'anchor'] as const;
 const P3_BOOLEAN_OPTIONS = ['qr-invert', 'include-keyring-irreversible', 'verify', 'adopt'] as const;
@@ -121,22 +135,27 @@ const TOOL_BOOLEAN_OPTIONS = ['no-browser'] as const;
  * P-5 (A-59): commands outside the vault command table. They take no Foundry home lock, run no worker and read no
  * secret: `check` reads OS facts only; `wizard` serves the loopback setup page and runs every keyed step as a child.
  */
-export type ToolName = 'check' | 'wizard';
+export type ToolName = 'check' | 'wizard' | 'open';
 const TOOLS: Readonly<Record<ToolName, readonly string[]>> = {
   check: ['vault', 'debug', 'help', 'json'],
   wizard: ['vault', 'timeout', 'debug', 'help', 'no-browser'],
+  // D-28 part B: the same server as `wizard`; it shows the app when the setup is finished.
+  open: ['vault', 'timeout', 'debug', 'help', 'no-browser'],
 };
 /** Seconds: the wall-clock limit of `backthought wizard` (a first import alone may take 21600 s). */
 export const WIZARD_TIMEOUT_SECONDS = 86400;
 
 export function isTool(name: string | undefined): name is ToolName {
-  return name === 'check' || name === 'wizard';
+  return name === 'check' || name === 'wizard' || name === 'open';
 }
 
 const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
   'init': { words: 1, options: [...COMMON, 'passphrase-stdin', 'json'], keyed: false },
   'import': { words: 1, positional: 'path', options: [...COMMON, ...CREDENTIAL, 'json', 'profile', 'collection'], keyed: true },
-  'search': { words: 1, positional: 'query', options: [...COMMON, ...CREDENTIAL, 'json', ...FILTERS], keyed: true },
+  'search': { words: 1, positional: 'query', options: [...COMMON, ...CREDENTIAL, 'json', ...FILTERS,
+    'imported-from', 'imported-until', 'sort', 'fts', 'query-stdin'], keyed: true },
+  'timeline': { words: 1, options: [...COMMON, ...CREDENTIAL, 'json', ...TIMELINE_FILTERS, 'undated', 'before', 'before-stdin'], keyed: true },
+  'show': { words: 1, positional: 'item', options: [...COMMON, ...CREDENTIAL, 'json', 'id-stdin'], keyed: true },
   'vault verify': { words: 2, options: [...COMMON, 'json'], keyed: false },
   // P-5b (W4, A-62): read-only recovery key check (0 KDF, recovery key only, never writes).
   'vault verify-recovery': { words: 2, options: [...COMMON, 'recovery-key-stdin', 'json'], keyed: false },
@@ -180,19 +199,24 @@ const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
 };
 
 const STRING_OPTIONS = new Set(['vault', 'timeout', ...FILTERS, ...P1_STRING_OPTIONS, ...P3_STRING_OPTIONS,
-  ...P2A_STRING_OPTIONS]);
+  ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS]);
 // `reveal` is a boolean (it takes no value), so the loose parse and `guardSecretInput` never count the token after
 // it as its value: that token stays a positional and is counted against the declared positionals.
 const ALL_OPTIONS: Record<string, ParseArgsOptionConfig> = Object.fromEntries(
   [...new Set([...COMMON, ...CREDENTIAL, ...FILTERS, ...P1_STRING_OPTIONS, ...P3_STRING_OPTIONS, ...P3_BOOLEAN_OPTIONS,
-    ...P2A_STRING_OPTIONS, ...TOOL_BOOLEAN_OPTIONS, 'json', 'reveal', 'version', 'all', 'fields-stdin'])]
+    ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS, ...READ_BOOLEAN_OPTIONS, ...TOOL_BOOLEAN_OPTIONS, 'json', 'reveal', 'version', 'all', 'fields-stdin'])]
     .map(name => [name, { type: STRING_OPTIONS.has(name) ? 'string' : 'boolean' } as ParseArgsOptionConfig]),
 );
 ALL_OPTIONS.help = { type: 'boolean', short: 'h' };
 
 export interface SearchFilters {
+  /** `from` and `until` filter the item date, `importedFrom` and `importedUntil` the import time (A-70). */
   from?: string;
   until?: string;
+  importedFrom?: string;
+  importedUntil?: string;
+  sort?: 'best' | 'newest';
+  fts?: boolean;
   source?: string;
   profile?: string;
   collection?: string;
@@ -204,7 +228,7 @@ export type ParsedCommand =
   | { kind: 'help'; command?: CommandName | ToolName }
   | { kind: 'version' }
   | { kind: 'check'; vault?: string; json: boolean; debug: boolean }
-  | { kind: 'wizard'; vault?: string; timeoutSeconds: number; openBrowser: boolean; debug: boolean }
+  | { kind: 'wizard'; page: 'setup' | 'app'; vault?: string; timeoutSeconds: number; openBrowser: boolean; debug: boolean }
   | {
     kind: 'run';
     command: CommandName;
@@ -217,6 +241,13 @@ export type ParsedCommand =
     fieldsStdin: boolean;
     path?: string;
     query?: string;
+    /** A-70 `show`: the item id. */
+    itemId?: string;
+    /** A-70 `timeline`: list items older than this cursor; also list items without a date. */
+    before?: TimelineCursor;
+    undated?: boolean;
+    /** A-70: the query, item id or cursor is stdin line 2. */
+    valueStdin?: boolean;
     targetProfile?: string;
     targetCollection?: string;
     importProfile?: string;
@@ -262,7 +293,7 @@ function commandOf(positionals: readonly string[]): CommandName | undefined {
     || second === 'export-iso' || second === 'verify-copy' || second === 'drill' || second === 'restore')) {
     return `vault ${second}`;
   }
-  if (first === 'init' || first === 'import' || first === 'search') return first;
+  if (first === 'init' || first === 'import' || first === 'search' || first === 'timeline' || first === 'show') return first;
   if (first === 'vault' && (second === 'verify' || second === 'verify-recovery' || second === 'reset-passphrase' || second === 'rekey')) {
     return `vault ${second}`;
   }
@@ -290,7 +321,31 @@ function dateOption(raw: string | boolean | undefined, name: string): string | u
   if (typeof raw !== 'string' || raw.length > 64 || Number.isNaN(new Date(raw).getTime())) {
     throw usage(`--${name} needs a date such as 2024-01-31 or 2024-01-31T12:00:00Z`);
   }
+  // Dates are compared as text, which is right only for the years 0000 to 9999 (`toISOString` adds a sign outside them).
+  if (new Date(raw).toISOString().length !== 24) throw usage(`--${name} needs a year from 0 to 9999`);
   return raw;
+}
+
+function sortOption(raw: unknown): 'best' | 'newest' {
+  if (raw !== 'best' && raw !== 'newest') throw usage('--sort needs best or newest');
+  return raw;
+}
+
+/** A-70: the text form of a timeline cursor: `<item date>_<event number>`, or `undated_<event number>`. */
+export function formatCursor(cursor: TimelineCursor): string {
+  return `${cursor.sourceAt ?? 'undated'}_${cursor.eventSeq}`;
+}
+
+/** Read a cursor that `timeline` printed. The usage text never quotes the value. */
+export function parseCursor(text: string, undated: boolean): TimelineCursor {
+  const match = /^(undated|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)_(.*)$/u.exec(text);
+  const sourceAt = match?.[1] === 'undated' ? null : match?.[1];
+  if (sourceAt === undefined || !isSeqText(match![2]!)
+    || (sourceAt !== null && (Number.isNaN(Date.parse(sourceAt)) || new Date(sourceAt).toISOString() !== sourceAt))) {
+    throw usage('the timeline position is not valid; use the one that `backthought timeline` printed');
+  }
+  if (sourceAt === null && !undated) throw usage('this timeline position needs --undated, like the page before it');
+  return { sourceAt, eventSeq: Number(match![2]) };
 }
 
 function textOption(raw: string | boolean | undefined): string | undefined {
@@ -320,6 +375,8 @@ function missingPositionalMessage(kind: NonNullable<CommandSpec['positional']>):
       return 'name the archive file or folder to import';
     case 'query':
       return 'give a search query';
+    case 'item':
+      return 'give an item id (`backthought search --json` shows it as itemId)';
     case 'profile':
       return 'give a profile identifier (me, partner, child or other)';
     case 'collection':
@@ -411,6 +468,7 @@ function parseTool(tool: ToolName, args: readonly string[]): ParsedCommand {
   }
   return {
     kind: 'wizard',
+    page: tool === 'open' ? 'app' : 'setup',
     ...(vault !== undefined ? { vault } : {}),
     timeoutSeconds: integerOption(values.timeout, 'timeout', 1, MAX_TIMEOUT_SECONDS) ?? WIZARD_TIMEOUT_SECONDS,
     openBrowser: values['no-browser'] !== true,
@@ -438,7 +496,8 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
       ? spec.words + Math.min(loose.positionals.slice(spec.words).filter(isSeqText).length, MAX_REDACT_SEQS)
       // P-2c2b: `vault rekey` declares one collection operand only without --all (`--all <x>` still trips the guard).
       : command === 'vault rekey' ? spec.words + (loose.values.all === true ? 0 : Math.min(loose.positionals.length - spec.words, 1))
-      : spec.words + (spec.positional ? 1 : 0);
+      // A-70: with the value on stdin, an extra token trips the guard.
+      : spec.words + (spec.positional && loose.values['query-stdin'] !== true && loose.values['id-stdin'] !== true ? 1 : 0);
   // Design 4.4: the secret-input guard runs first, before any other decision about the arguments.
   guardSecretInput({ tokens: loose.tokens ?? [] }, env, declared);
   if (tool !== undefined) return parseTool(tool, args);
@@ -463,10 +522,11 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
   const operand = positionals[spec.words];
   const redactSeqs = command === 'redact' || command === 'redact status'
     ? checkRedact(command, positionals.slice(spec.words), values.confirm) : undefined;
-  if (spec.positional && redactSeqs === undefined) {
+  const valueStdin = values['query-stdin'] === true || values['id-stdin'] === true || values['before-stdin'] === true;
+  if (spec.positional && redactSeqs === undefined && !valueStdin) {
     const missing =
       operand === undefined ||
-      ((spec.positional === 'path' || spec.positional === 'query' || spec.positional === 'target'
+      ((spec.positional === 'path' || spec.positional === 'item' || spec.positional === 'target'
         || spec.positional === 'output') && operand === '');
     if (missing) throw usage(missingPositionalMessage(spec.positional));
   }
@@ -499,6 +559,10 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
       throw usage('do not combine --fields-stdin with --note');
     }
   }
+  if (valueStdin && !passphraseStdin && !recoveryKeyStdin) {
+    throw usage('--query-stdin, --id-stdin and --before-stdin require --passphrase-stdin or --recovery-key-stdin');
+  }
+  if (values['before-stdin'] === true && values.before !== undefined) throw usage('give either --before or --before-stdin, not both');
   // P-2d (A-57): `vault export-iso` reads a credential only with `--include-keyring-irreversible`.
   const keyringExport = command === 'vault export-iso' && values['include-keyring-irreversible'] === true;
   if (command === 'vault export-iso' && !keyringExport && (passphraseStdin || recoveryKeyStdin)) {
@@ -546,6 +610,10 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     fieldsStdin,
     path: spec.positional === 'path' ? operand : undefined,
     query: spec.positional === 'query' ? operand : undefined,
+    ...(spec.positional === 'item' ? { itemId: operand } : {}),
+    ...(valueStdin ? { valueStdin } : {}),
+    ...(command === 'timeline' ? { undated: values.undated === true } : {}),
+    ...(typeof values.before === 'string' ? { before: parseCursor(values.before, values.undated === true) } : {}),
     targetProfile: spec.positional === 'profile' ? operand : undefined,
     targetCollection: spec.positional === 'collection' ? operand : undefined,
     importProfile: command === 'import' ? textOption(values.profile) : undefined,
@@ -555,7 +623,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     note: command === 'consent record' ? textOption(values.note) : undefined,
     childPrompts,
     reveal: values.reveal === true,
-    filters: command !== 'search' ? {} : {
+    filters: command !== 'search' && command !== 'timeline' ? {} : {
       from: dateOption(values.from, 'from'),
       until: dateOption(values.until, 'until'),
       source: textOption(values.source),
@@ -563,6 +631,10 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
       collection: textOption(values.collection),
       tier: textOption(values.tier),
       limit: integerOption(values.limit, 'limit', 1, 1000),
+      ...(values['imported-from'] !== undefined ? { importedFrom: dateOption(values['imported-from'], 'imported-from') } : {}),
+      ...(values['imported-until'] !== undefined ? { importedUntil: dateOption(values['imported-until'], 'imported-until') } : {}),
+      ...(values.sort !== undefined ? { sort: sortOption(values.sort) } : {}),
+      ...(values.fts === true ? { fts: true } : {}),
     },
     ...(spec.positional === 'target' ? { target: operand } : {}),
     ...(spec.positional === 'output' ? { output: operand } : {}),
@@ -602,17 +674,25 @@ export const TOOL_HELP: Readonly<Record<ToolName, string>> = {
     + '  Starts the setup page on this computer only (127.0.0.1, a random port) and opens it in your browser.\n'
     + '  The printed address holds a one-time token. Closing the last setup tab stops it; so does Ctrl+C.\n'
     + '  --no-browser: only print the address.\n',
+  open: 'Usage: backthought open [--vault <dir>] [--timeout <s>] [--no-browser]\n'
+    + '  Opens BackThought in your browser, on this computer only (127.0.0.1, a random port): unlock, search, scroll the\n'
+    + '  timeline, read an item and import. Until the setup is finished, it opens the setup page instead.\n'
+    + '  The printed address holds a one-time token. Closing the last BackThought tab stops it; so does Ctrl+C.\n'
+    + '  --no-browser: only print the address.\n',
 };
 
 export const HELP: Readonly<Record<CommandName | 'main', string>> = {
   main: `Usage: backthought <command> [options]
 
 Commands:
+  open                                      Open BackThought in your browser: search, timeline, read, import.
   wizard                                    Set up BackThought in a page in your browser (this computer only).
   check                                     Check this computer (memory, processor, graphics, disk) and its tier.
   init                                      Create a new vault (asks for a new passphrase).
   import <archive|folder>                   Import a Takeout archive, then update the index.
-  search <query>                            Search the index.
+  search <words>                            Search the index.
+  timeline                                  List items, newest first by their own date.
+  show <item-id>                            Show one item: its title, dates, source and readable text.
   profile add <me|partner|child|other>      Add or update a generic profile in the vault.
   profile list                              List profiles recorded in the vault.
   consent record <partner|child|other>      Record consent for storing another person's data.
@@ -663,8 +743,29 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
   'import': 'Usage: backthought import <archive.zip|first-part.zip|folder> [--profile <me|partner|child|other>] [--collection <profile>/<name>]\n'
     + '       [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  A --collection name must start with the import profile and a slash, for example me/holidays.\n',
-  'search': 'Usage: backthought search <query> [--from <date>] [--until <date>] [--source <s>] [--profile <p>]\n'
-    + '       [--collection <c>] [--tier <t>] [--limit <1-1000>] [--json] [--passphrase-stdin | --recovery-key-stdin]\n',
+  'search': 'Usage: backthought search <words> | --query-stdin  [--from <date>] [--until <date>] [--imported-from <date>]\n'
+    + '       [--imported-until <date>] [--source <s>] [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
+    + '       [--sort <best|newest>] [--fts] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '  Finds items that hold all the words (at most 100). The last word also matches the start of a longer word.\n'
+    + '  Punctuation is ignored.\n'
+    + '  --from / --until filter by the item\'s own date and leave out items without one. --imported-from /\n'
+    + '  --imported-until filter by the import time. The --until dates are not included.\n'
+    + '  --sort newest: the newest of all matches by their own date, items without a date last. Default: the best matches.\n'
+    + '  --fts: the query is a raw SQLite FTS5 expression, for example \'invoice NOT draft\'.\n'
+    + '  --query-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the query.\n',
+  'timeline': 'Usage: backthought timeline [--from <date>] [--until <date>] [--source <s>] [--profile <p>] [--collection <c>]\n'
+    + '       [--undated] [--limit <1-1000>] [--before <position> | --before-stdin] [--json]\n'
+    + '       [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '  Lists items, newest first by their own date (50 unless you give --limit). When there are more, the output ends\n'
+    + '  with the position of the next page (`--json`: next): repeat the command with --before and that position.\n'
+    + '  --undated: also list items without a date, after all others. A date filter leaves them out.\n'
+    + '  --before-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the position.\n',
+  'show': 'Usage: backthought show <item-id> | --id-stdin  [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '  Shows one item from the vault. For an imported item, the id is the number that `backthought search` and\n'
+    + '  `backthought timeline` show after "event" (`--json`: itemId).\n'
+    + '  The text comes from the first 8 MiB of the item (4 MiB of a calendar) and is at most 1 MiB. The output says\n'
+    + '  when it was cut.\n'
+    + '  --id-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the item id.\n',
   'vault verify': 'Usage: backthought vault verify [--json]\n',
   'vault drill': 'Usage: backthought vault drill <copy> [--copy <id>] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  The typed credential must open both the working vault and the registered copy. The copy is read-only.\n'

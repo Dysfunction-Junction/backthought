@@ -1,0 +1,637 @@
+// D-28 part B: the app page in a real browser, against a synthetic vault. `npm run test:browser` after a build.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { startWizard } from '../../dist/index.js';
+import { DEMO_PASSPHRASE, makeDemoVault } from '../../../cli/test/fixtures/demo-vault.mjs';
+import { makeWritableTree } from '../../../cli/test/helpers.mjs';
+import { openBrowser, sleep, until } from './browser.mjs';
+
+const CLI = fileURLToPath(new URL('../../../cli/bin/backthought.mjs', import.meta.url));
+const HELD_CLI = fileURLToPath(new URL('../fixtures/held-import-cli.mjs', import.meta.url));
+
+let dir;
+let browser;
+let copies = 0;
+/** The user folders of every process that BackThought starts here: never the real ones. */
+let env;
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'backthought-app-'));
+  const user = join(dir, 'user');
+  mkdirSync(user);
+  env = { ...process.env, HOME: user, USERPROFILE: user, LOCALAPPDATA: user, XDG_CONFIG_HOME: user, XDG_DATA_HOME: user };
+  browser = await openBrowser(); // before the change of the user folders, which it needs
+  Object.assign(process.env, env);
+  await makeDemoVault(dir);
+  writeFileSync(join(dir, 'broken.zip'), 'This is not a zip file.');
+});
+after(async () => {
+  await browser?.close();
+  makeWritableTree(dir);
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+});
+
+/** A server on its own copy of the vault, and one page at its address (locked). */
+async function start(t, options = {}) {
+  const vault = join(dir, `copy-${++copies}`);
+  cpSync(join(dir, 'vault'), vault, { recursive: true });
+  const hold = join(dir, `hold-${copies}`);
+  const server = await startWizard({ cliEntry: options.hold ? HELD_CLI : CLI, page: 'app', vault, closeGraceMs: 300, ...options,
+    env: { ...env, ...(options.hold ? { TEST_IMPORT_HOLD: hold } : {}) } });
+  if (options.hold) writeFileSync(hold, '');
+  const page = await browser.page();
+  t.after(async () => {
+    rmSync(hold, { force: true });
+    await page.close();
+    await server.close();
+  });
+  await page.open(server.url);
+  return { server, page, release: () => rmSync(hold, { force: true }) };
+}
+async function unlocked(t, options) {
+  const started = await start(t, options);
+  await started.page.unlock(DEMO_PASSPHRASE);
+  return started;
+}
+const expected = problem => /401 \(Unauthorized\)|409 \(Conflict\)|400 \(Bad Request\)/u.test(problem);
+const assertQuiet = page => assert.deepEqual(page.problems.filter(problem => !expected(problem)), []);
+const lockedText = page => page.js(`document.body.innerText + JSON.stringify([document.querySelectorAll('.entry').length,
+  document.getElementById('reader').childNodes.length, document.getElementById('query').value, document.getElementById('import-path').value])`);
+const assertEmpty = text => {
+  assert.match(text, /BackThought is locked[^]*\[0,0,"",""\]$/u);
+  assert.doesNotMatch(text, /kitchen|tile|fieldling|\.zip/iu);
+};
+
+test('`backthought open`: unlock, search, open an item, timeline, lock; it stops when the page closes', async t => {
+  const child = spawn(process.execPath, [CLI, 'open', '--no-browser', '--vault', join(dir, 'vault')], { env, windowsHide: true });
+  let out = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.on('data', chunk => { out += chunk; });
+  const ended = new Promise(done => { child.on('exit', done); });
+  const page = await browser.page();
+  t.after(async () => { await page.close(); if (child.exitCode === null) child.kill(); });
+  await page.open(await until(() => /http:\/\/127\S+/u.exec(out)?.[0], 'the address', 30_000));
+  assert.equal(await page.js('document.activeElement.id'), 'passphrase');
+  await page.type('not the passphrase');
+  await page.enter();
+  assert.equal(await until(() => page.text('#gate-error'), 'the wrong passphrase'), 'That passphrase did not unlock this vault.');
+  await page.unlock(DEMO_PASSPHRASE);
+  assert.equal(await page.text('#reader'), 'Choose an item to read it here.');
+
+  await page.search("don't");
+  assert.deepEqual((await page.titles()).sort(), ['Choir: words for the last two songs', 'Photos of the kitchen shelf', 'That bread recipe']);
+  assert.doesNotMatch(await page.text('#search-results'), /Labels:|@example|T\d\d:/u, 'a preview has no header lines');
+  await page.openItem('That bread recipe');
+  assert.match(await page.text('#reader'), /MAIL\s+Tuesday, December 8, 2026, 3:05 PM\s+That bread recipe[^]*Don't open the lid/u);
+  assert.equal(await page.js("document.querySelectorAll('.entry[aria-current]').length"), 1);
+  await page.search('minutes');
+  await page.openItem('Minutes of all meetings');
+  assert.match(await page.text('#reader .cut'), /Only the first part is shown/u);
+
+  await page.go('timeline');
+  assert.equal((await page.titles()).length, 50);
+  await page.click('#timeline-more');
+  await until(async () => (await page.titles()).length > 50, 'the next page');
+  const days = await page.js("[...document.querySelectorAll('#timeline-days .day')].map(node => node.textContent)");
+  assert.equal(new Set(days).size, days.length, 'a day that spans two pages is one group');
+  await page.click('#undated-more');
+  await page.until("document.querySelectorAll('#undated-items .entry').length === 5", 'the items without a date');
+
+  await page.click('#lock');
+  assertEmpty(await lockedText(page));
+  assertQuiet(page);
+  await page.close();
+  assert.equal(await ended, 0, 'the command ended well');
+  assert.doesNotMatch(out, /don't|bread|minutes|kitchen|passphrase|fieldling/iu, 'the command prints nothing from the vault');
+});
+
+test('the list stays in place, only the last picked item shows, and a new search or filter closes an item that it does not hold', async t => {
+  const { page } = await unlocked(t);
+  await page.search('kitchen');
+  const before = await page.titles();
+  await page.js("document.getElementById('search-view').scrollTop = 120");
+  await page.openItem('Menu for the 24th');
+  assert.equal(await page.js("document.getElementById('search-view').scrollTop"), 120);
+  assert.deepEqual(await page.titles(), before);
+
+  await page.js("[...document.querySelectorAll('#search-results .entry')].slice(0, 3).forEach(entry => entry.click())");
+  await page.until("!!document.querySelector('#reader .reader-text')", 'the last item');
+  await sleep(1500);
+  assert.equal(await page.text('#reader h1'), before[2]);
+
+  await page.openItem('Menu for the 24th');
+  await page.search('soup');
+  assert.equal(await page.text('#reader h1'), 'Menu for the 24th', 'the new results hold it: it stays');
+  await page.search('zeppelin');
+  assert.match(await page.text('#search-results'), /Nothing found/u);
+  assert.equal(await page.text('#reader'), 'Choose an item to read it here.');
+  assert.equal(await page.js("document.querySelectorAll('.entry[aria-current]').length"), 0);
+
+  await page.search('your');
+  await page.js("document.querySelectorAll('.segment')[1].click()");
+  await sleep(30);
+  await page.searched();
+  assert.equal((await page.titles())[0], 'Your order is ready to collect', 'newest first, by the command');
+
+  await page.go('timeline');
+  await page.openItem('Menu for the 24th');
+  await page.only('Calendar');
+  assert.deepEqual(await page.titles(), ['Home', 'Choir']);
+  assert.equal(await page.text('#reader'), 'Choose an item to read it here.');
+
+  await page.only('Everything');
+  await page.go('search');
+  await page.search('kitchen');
+  await page.days('2026-12-28', '2026-12-28');
+  assert.deepEqual((await page.titles()).sort(), ['Photos of the kitchen shelf', 'Your order is ready to collect'], 'the whole local day');
+  await page.days('2026-12-28', '2026-12-01');
+  assert.match(await page.text('#search-results'), /The first day is after the last day\./u);
+  assertQuiet(page);
+});
+
+test('hostile content stays text: nothing is made, run or loaded from it', async t => {
+  const { page } = await unlocked(t);
+  await page.search('prize');
+  await page.openItem('You won');
+  assert.match(await page.text('#reader'), /javascript:alert\(1\)/u);
+  assert.equal(await page.js("document.querySelectorAll('#reader :is(a, img, script, iframe, b)').length"), 0);
+  // The command line drops HTML from mail but keeps it in plain text, so the page must not depend on that.
+  const made = await page.js(async () => {
+    const parts = await import('/app-parts.js');
+    const bad = '<img src=x onerror="window.ran=1"><script>window.ran=1</script><a href="https://tracker.invalid/">x</a><style>*{display:none}</style>';
+    for (const source of ['mail', 'calendar', 'contacts', 'other']) {
+      const item = { itemId: bad, title: bad, source, date: null, wholeDay: false, importedAt: null, snippet: bad, text: bad, truncated: true };
+      const host = document.createElement('div');
+      host.id = 'hostile';
+      document.body.append(host);
+      parts.createReader(host, { onBack() {} }).show(item);
+      host.append(parts.createEntry(item, { onOpen() {}, query: 'img script', when: 'day' }));
+      await new Promise(done => { setTimeout(done, 100); });
+      if (host.querySelector('img, script, style, a') || window.ran || host.textContent.split('<img src=x').length !== 5) return source;
+      host.remove();
+    }
+    return 'nothing';
+  });
+  assert.equal(made, 'nothing');
+  assert.equal(await page.js('document.title'), 'BackThought');
+  assert.deepEqual(page.requests.filter(url => !/^(?:http:\/\/127\.0\.0\.1:|about:|data:)/u.test(url)), []);
+  assertQuiet(page);
+});
+
+test('no vault data in the address, the history, the title or the storage of the browser', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.openItem('Tile color');
+  const seen = await page.js(async () => JSON.stringify([location.href, document.title, history.state, localStorage.length, sessionStorage.length,
+    document.cookie, await caches.keys(), (await indexedDB.databases()).length]));
+  assert.match(seen, /^\["http:\/\/127\.0\.0\.1:\d+\/","BackThought",\{"reading":true\},0,0,"",\[\],0\]$/u);
+  const { entries } = await page.send('Page.getNavigationHistory');
+  assert.doesNotMatch(JSON.stringify([entries, page.requests]), /kitchen|tile|fieldling/iu);
+});
+
+test('keyboard: Tab goes through the three columns in order, Enter opens, Escape returns, and the focus is visible', async t => {
+  const { page } = await unlocked(t);
+  await page.search('bread');
+  await page.js("document.querySelector('[data-go=search]').focus()");
+  const order = ['Search'];
+  for (let i = 0; i < 17; i++) {
+    await page.tab();
+    order.push(await page.js(() => {
+      const node = document.activeElement;
+      if (getComputedStyle(node).outlineStyle === 'none' && !node.closest('.box')) return `no visible focus on ${node.outerHTML}`;
+      return node.id === 'reader' ? 'reader' : node.classList.contains('entry') ? 'entry' : node.getAttribute('aria-label') ?? node.textContent;
+    }));
+  }
+  assert.deepEqual(order, ['Search', 'Timeline', 'Import', 'Everything', 'Mail', 'Calendar', 'Contacts', 'Lock now', 'Search what you imported',
+    'Search', 'Dates', 'Best match', 'Newest first', 'entry', 'entry', 'entry', 'reader', order.at(-1)]);
+  await page.openItem('That bread recipe');
+  assert.equal(await page.js('document.activeElement.textContent'), 'That bread recipe');
+  await page.escape();
+  assert.match(await page.js('document.activeElement.textContent'), /That bread recipe/u);
+  const nameless = await page.js(`[...document.querySelectorAll('button, input, select')].filter(node => !node.textContent.trim()
+    && !node.getAttribute('aria-label') && !node.labels?.length).length`);
+  assert.equal(nameless, 0, 'every control has a name');
+  assert.equal(await page.js("getComputedStyle(document.querySelector('.primary')).transitionDuration"), '0s', 'reduced motion');
+});
+
+test('360 px: one column, nothing sideways, and Back returns to the same place in the list', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.js('window.scrollTo(0, 300)');
+  const place = await page.js('scrollY');
+  await page.openItem('Tile color');
+  assert.equal(await page.shows('#search-view'), false);
+  await page.click('.back');
+  await page.until("document.getElementById('search-view').checkVisibility()", 'the list');
+  await sleep(200);
+  assert.equal(await page.js('scrollY'), place);
+  assert.match(await page.js('document.activeElement.textContent'), /Tile color/u);
+  for (const view of ['search', 'timeline', 'import']) {
+    await page.go(view);
+    assert.ok(await page.sideways() <= 0, view);
+  }
+  assertQuiet(page);
+  await page.open(await page.js("location.origin + '/setup'"));
+  await page.js("for (const node of document.querySelectorAll('[hidden]')) node.hidden = false");
+  assert.ok(await page.sideways() <= 0, 'setup, with every part of every step');
+});
+
+test('text contrast is at least WCAG AA in every view and in every part of the setup', async t => {
+  const { page } = await start(t);
+  assert.deepEqual(await page.lowContrast(), [], 'locked');
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.search('minutes');
+  await page.openItem('Minutes of all meetings');
+  assert.deepEqual(await page.lowContrast(), [], 'search and reader');
+  for (const view of ['timeline', 'import']) {
+    await page.go(view);
+    assert.deepEqual(await page.lowContrast(), [], view);
+  }
+  await page.open(await page.js("location.origin + '/setup'"));
+  await page.js("for (const node of document.querySelectorAll('[hidden]')) node.hidden = false; for (const node of document.querySelectorAll('details')) node.open = true");
+  assert.deepEqual(await page.lowContrast(), [], 'setup');
+  // The check itself finds a bad pair.
+  await page.js("document.querySelector('h1').style.setProperty('color', '#222')");
+  assert.ok((await page.lowContrast()).length > 0);
+});
+
+test('a calendar is one item, and its event times are in words, in local time', async t => {
+  const { page } = await unlocked(t);
+  await page.search('dentist');
+  assert.match(await page.text('#search-results'), /From Dec 10, 2026[^]*Whole calendar/u);
+  const preview = await page.text('#search-results');
+  assert.match(preview, /Event: Dentist/u);
+  assert.doesNotMatch(preview, /Start|End:|\d\d:\d\d|2027/u, 'the index does not know the time zone, so a preview has no times');
+  await page.openItem('Home');
+  const text = await page.text('#reader');
+  assert.match(text, /WHOLE CALENDAR\s+First event: Thursday, December 10, 2026/u);
+  assert.match(text, /Event: Walk with Tobin\nStart: Sunday, December 27, 2026, 10:00 AM\n/u, 'an instant');
+  assert.match(text, /Event: Dentist\nStart: Tuesday, January 12, 2027, 9:20 AM \(America\/Chicago\)\n/u, 'a clock time with its zone');
+  assert.match(text, /Event: Kitchen worktop is fitted\nStart: Wednesday, January 13, 2027 \(all day\)/u);
+  assert.doesNotMatch(text, /\d{4}-\d\d-\d\d/u);
+});
+
+test('the idle limit locks and clears the page; real input extends it at most once a minute, a script does not', async t => {
+  const { page, server } = await unlocked(t, { idleWipeMs: 6000 });
+  await page.search('kitchen');
+  await page.openItem('Tile color');
+  const active = () => page.requests.filter(url => url.endsWith('/api/active')).length;
+  // Unlocking and searching were input too, so the minute's one sign of use is spent: start it again.
+  await page.js('performance.now = () => 1e9');
+  const from = active();
+  await sleep(3000);
+  await page.js("document.getElementById('reader').scrollTop = 5; window.dispatchEvent(new WheelEvent('wheel')); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }))");
+  await sleep(200);
+  assert.equal(active(), from, 'a script is not use');
+  await page.wheel(900, 400, 50);
+  await page.wheel(900, 400, 50);
+  await until(() => active() > from, 'the sign of use', 3000);
+  await sleep(4000);
+  assert.equal(server.passphrase.has(), true, 'the wheel extended the limit');
+  await page.wheel(900, 400, 50);
+  await page.until("document.getElementById('shell').hidden", 'the idle lock', 20_000);
+  assert.equal(active(), from + 1);
+  const text = await lockedText(page);
+  assertEmpty(text);
+  assert.match(text, /was not used for a while/u);
+});
+
+test('locking while a search runs drops its answer and stops its process', async t => {
+  const { page, server } = await unlocked(t);
+  await page.js("document.getElementById('query').value = 'kitchen'; document.querySelector('.box').requestSubmit()");
+  await until(() => server.children.running > 0, 'the search process', 5000);
+  await page.click('#lock');
+  await until(() => server.children.running === 0, 'the end of the process', 5000);
+  await sleep(500);
+  assertEmpty(await lockedText(page));
+  assertQuiet(page);
+});
+
+async function startImport(page, name) {
+  await page.go('import');
+  await page.js("document.getElementById('import-path').value = ''; document.getElementById('import-path').focus()");
+  await page.type(join(dir, name));
+  await page.click('#import-start');
+}
+
+test('import: add items, fail in plain words, and cancel', async t => {
+  const { page, release } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  await page.go('search');
+  await page.search('kitchen');
+  assert.match(await page.text('#search-results'), /An import is running\. You can search and read again when it is finished\./u);
+  await page.go('import');
+  await page.click('#import-cancel');
+  await page.until("document.getElementById('import-state').textContent === 'Import cancelled'", 'the cancelled import');
+  release();
+
+  await startImport(page, 'broken.zip');
+  await page.until("/did not/.test(document.getElementById('import-state').textContent)", 'the failed import');
+  const failed = await page.text('#import-result');
+  assert.doesNotMatch(failed, /\[[A-Z_]+\]|backthought:/u);
+  assert.match(failed, /\.$/u);
+
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Import finished'", 'the import');
+  assert.match(await page.text('#import-summary'), /Added\s+2\s/u);
+  await page.click('#import-see');
+  await page.until("!!document.querySelector('#timeline-days .entry')", 'the timeline');
+  assert.deepEqual((await page.titles()).slice(0, 2), ['Grout', 'The worktop is oiled']);
+  assertQuiet(page);
+});
+
+test('an import goes on after a lock; the lock screen says so without details, and can stop it without the passphrase', async t => {
+  const { page, server, release } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await until(() => server.children.hasProtectedRunning, 'the import process');
+  await page.click('#lock');
+  await page.until("document.getElementById('gate-import').checkVisibility()", 'the note');
+  assert.equal(server.passphrase.has(), false);
+  assert.equal(server.children.hasProtectedRunning, true, 'the import goes on');
+  const text = await lockedText(page);
+  assertEmpty(text);
+  assert.match(text, /An import is still running\. It stops by itself when it is done, and you can unlock then\.\s+Stop import/u);
+  await page.click('#gate-import-stop');
+  await page.until("/has ended/.test(document.getElementById('gate-import').innerText)", 'the stopped import', 20_000);
+  assert.equal(server.children.running, 0);
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.search('grout');
+  assert.ok(!(await page.titles()).includes('Grout'), 'the stopped import added nothing');
+
+  // Closing the last page: the import ends first, then the server.
+  await startImport(page, 'later.zip');
+  await until(() => server.children.hasProtectedRunning, 'the second import');
+  let closed = false;
+  void server.closed.then(() => { closed = true; });
+  await page.send('Page.navigate', { url: 'about:blank' });
+  await sleep(1500);
+  assert.equal(closed, false, 'the server waits for the import');
+  release();
+  await until(() => closed, 'the end of the server', 30_000);
+});
+
+test('an import also goes on after the idle limit locks the page', async t => {
+  const { page, server, release } = await unlocked(t, { hold: true, idleWipeMs: 4000 });
+  await startImport(page, 'later.zip');
+  await until(() => server.children.hasProtectedRunning, 'the import process');
+  await page.until("document.getElementById('gate-import').checkVisibility()", 'the idle lock', 20_000);
+  assert.equal(server.passphrase.has(), false);
+  assert.equal(server.children.hasProtectedRunning, true);
+  assertEmpty(await lockedText(page));
+  release();
+  await page.until("/has ended/.test(document.getElementById('gate-import').innerText)", 'the end of the import');
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.search('grout');
+  assert.ok((await page.titles()).includes('Grout'), 'the import finished');
+});
+
+test('two tabs: a lock or a close in one clears the other at once', async t => {
+  const { page, server } = await unlocked(t);
+  const second = await browser.page();
+  t.after(() => second.close());
+  await second.open(`http://127.0.0.1:${server.port}/`);
+  await second.unlock(DEMO_PASSPHRASE);
+  await page.search('kitchen');
+  await second.search('bread');
+  assert.ok((await page.titles()).length > 5, 'both tabs work');
+  await second.click('#lock');
+  await page.until("document.getElementById('shell').hidden", 'the lock in the first tab', 3000);
+  const text = await lockedText(page);
+  assertEmpty(text);
+  assert.match(text, /in another tab/u);
+
+  await page.unlock(DEMO_PASSPHRASE);
+  await second.unlock(DEMO_PASSPHRASE);
+  await page.search('kitchen');
+  await second.close();
+  await page.until("document.getElementById('shell').hidden", 'the lock after the other tab closed', 3000);
+  await sleep(600);
+  await page.unlock(DEMO_PASSPHRASE); // the server is still there
+  assertQuiet(page);
+});
+
+// ----- Answers that come late (each is held in the page, so the order is certain) -----
+
+test('late answers: a lock in another tab wins over an unlock', async t => {
+  const { page, server } = await start(t);
+  const second = await browser.page();
+  t.after(() => second.close());
+  await second.open(`http://127.0.0.1:${server.port}/`);
+  await second.unlock(DEMO_PASSPHRASE);
+  await page.hold('/api/unlock', 'unlock');
+  await page.js("document.getElementById('passphrase').focus()");
+  await page.type(DEMO_PASSPHRASE);
+  await page.enter();
+  await page.waits('unlock');
+  await second.click('#lock');
+  await sleep(200);
+  await page.release('unlock');
+  assert.equal(await page.shows('#shell'), false, 'the late answer does not open the page');
+  assert.equal(await page.js("document.getElementById('unlock').disabled"), false);
+  assertQuiet(page);
+});
+
+test('late answers: a status from before the unlock does not lock the page again', async t => {
+  const { page } = await start(t);
+  await page.hold('/api/status', 'status');
+  await page.js("document.dispatchEvent(new Event('visibilitychange'))");
+  await page.waits('status');
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.release('status');
+  assert.equal(await page.shows('#shell'), true, 'the old status does not lock the page');
+  assertQuiet(page);
+});
+
+test('360 px: Back while an item loads drops it, without a focus jump', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.hold('/api/show', 'show');
+  await page.js("[...document.querySelectorAll('.list:not([hidden]) .entry')].find(entry => entry.textContent.includes('Tile color')).click()");
+  await page.waits('show');
+  await page.js("document.querySelector('.back').click()");
+  await page.until("document.getElementById('search-view').checkVisibility()", 'the list');
+  await page.js("document.getElementById('query').focus()");
+  await page.release('show');
+  assert.equal(await page.js('document.activeElement.id'), 'query', 'no focus jump');
+  assert.equal(await page.js("document.getElementById('reader').textContent"), 'Choose an item to read it here.');
+  assertQuiet(page);
+});
+
+test('360 px: pressing Back twice stays in the app', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.openItem('Tile color');
+  await page.js("{ const back = document.querySelector('.back'); back.click(); back.click(); }");
+  await sleep(500);
+  assert.equal(await page.js("document.getElementById('shell')?.checkVisibility() ?? false"), true, 'still in the app');
+  assert.equal(await page.shows('#search-view'), true);
+});
+
+test('360 px: a filter that closes the open item shows the list', async t => {
+  const { page } = await unlocked(t);
+  await page.size(360, 740);
+  await page.search('kitchen');
+  await page.openItem('Tile color');
+  assert.equal(await page.shows('#search-view'), false);
+  await page.only('Calendar');
+  await sleep(300);
+  assert.equal(await page.shows('#search-view'), true, 'the list, not an empty reader');
+  assertQuiet(page);
+});
+
+test('timeline: an open item without a date stays open when the filter includes it', async t => {
+  const { page } = await unlocked(t);
+  await page.go('timeline');
+  await page.click('#undated-more');
+  await page.until("document.querySelectorAll('#undated-items .entry').length === 5", 'the items without a date');
+  const name = await page.js("[...document.querySelectorAll('#undated-items .entry')].find(entry => entry.querySelector('.source.contacts')).querySelector('.entry-title').textContent");
+  await page.openItem(name);
+  await page.only('Contacts');
+  assert.equal(await page.text('#reader h1'), name);
+  await page.only('Mail');
+  assert.equal(await page.text('#reader'), 'Choose an item to read it here.');
+});
+
+test('timeline: when the first load is ignored, the next visit loads again', async t => {
+  const { page } = await unlocked(t);
+  await page.hold('/api/timeline', 'ignored', { ok: false, code: 'replaced' });
+  await page.js("document.querySelector('[data-go=timeline]').click()");
+  await page.waits('ignored');
+  await page.release('ignored');
+  await page.go('search');
+  await page.go('timeline');
+  assert.equal((await page.titles()).length, 50);
+});
+
+test('timeline: a late answer of another filter leaves the buttons alone, and no page comes twice', async t => {
+  const { page } = await unlocked(t);
+  const ids = () => page.js("[...document.querySelectorAll('#timeline-days .entry')].map(entry => entry.dataset.item)");
+  await page.go('timeline');
+  await page.hold('/api/timeline', 'old');
+  await page.click('#timeline-more');
+  await page.waits('old');
+  await page.only('Mail');
+  await page.hold('/api/timeline', 'more');
+  await page.click('#timeline-more');
+  await page.waits('more');
+  await page.release('old');
+  assert.deepEqual(await page.js("[document.getElementById('timeline-more').disabled, document.getElementById('timeline-more').textContent]"),
+    [true, 'Loading...'], 'the button still belongs to the running request');
+  await page.click('#timeline-more');
+  await sleep(1500);
+  await page.release('more');
+  const shown = await ids();
+  assert.ok(shown.length > 50);
+  assert.equal(new Set(shown).size, shown.length, 'no item twice');
+});
+
+test('import status: one question at a time, and its answers stay in order', async t => {
+  const { page } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  await page.js(() => {
+    window.states = [];
+    new MutationObserver(() => window.states.push(document.getElementById('import-state').textContent))
+      .observe(document.getElementById('import-state'), { childList: true });
+  });
+  await page.hold('/api/import/status', 'slow');
+  await page.waits('slow');
+  await sleep(2500);
+  assert.equal(await page.asked('/api/import/status'), 1, 'no second question before the answer');
+  await page.click('#import-cancel');
+  await sleep(1500);
+  await page.release('slow');
+  await page.until("document.getElementById('import-state').textContent === 'Import cancelled'", 'the cancelled import');
+  await sleep(1500);
+  const states = await page.js('window.states');
+  assert.equal(states.indexOf('Import cancelled'), states.length - 1, 'nothing older after it');
+});
+
+test('import status: when there is no import any more, the questions stop', async t => {
+  const { page } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  await page.hold('/api/import/status', 'none', { ok: true, job: null });
+  await page.waits('none');
+  await page.release('none');
+  const asked = await page.asked('/api/import/status');
+  await sleep(2500);
+  assert.equal(await page.asked('/api/import/status'), asked, 'the questions stopped');
+  assert.equal(await page.shows('#import-result'), false);
+});
+
+test('import status: a lock while "Cancel" waits for its answer ends the questions', async t => {
+  const { page } = await unlocked(t, { hold: true });
+  await startImport(page, 'later.zip');
+  await page.until("document.getElementById('import-state').textContent === 'Importing...'", 'the running import');
+  await page.hold('/api/import/cancel', 'cancel');
+  await page.click('#import-cancel');
+  await page.waits('cancel');
+  await page.click('#lock');
+  await sleep(300);
+  const asked = await page.asked('/api/import/status');
+  await page.release('cancel');
+  await sleep(1500);
+  assert.equal(await page.asked('/api/import/status'), asked);
+  assert.equal(await page.js("document.getElementById('import-state').textContent + document.getElementById('import-summary').textContent"), '');
+});
+
+/** Choose a preset at a given time; what the page asks the search for then. */
+async function choosing(t) {
+  const { page } = await unlocked(t);
+  await page.search('kitchen');
+  await page.hold('/none', 'none');
+  const choose = async (preset, now) => {
+    await page.js((preset, now) => {
+      const Real = window.RealDate ??= window.Date;
+      window.Date = now ? class extends Real {
+        constructor(...parts) { super(...(parts.length ? parts : [now])); }
+        static now() { return Real.parse(now); }
+      } : Real;
+      const select = document.querySelector('.tools select');
+      select.value = preset;
+      select.dispatchEvent(new Event('change'));
+    }, preset, now);
+    await sleep(100);
+    await page.searched();
+    const { from, until: end } = await page.lastSent('/api/search');
+    return [from, end];
+  };
+  return { page, choose };
+}
+
+test('dates: the past days are calendar days that end today', async t => {
+  const { choose } = await choosing(t);
+  // Half an hour after midnight on March 20. The 30 days hold the change to daylight saving time on March 8.
+  assert.deepEqual(await choose('30', '2026-03-20T05:30:00.000Z'), ['2026-02-19T06:00:00.000Z', '2026-03-21T05:00:00.000Z']);
+  assert.deepEqual(await choose('365', '2026-11-11T05:30:00.000Z'), ['2025-11-11T06:00:00.000Z', '2026-11-11T06:00:00.000Z']);
+});
+
+test('dates: "Choose dates..." without days searches again without the old limit', async t => {
+  const { page, choose } = await choosing(t);
+  await choose('30');
+  const searches = await page.asked('/api/search');
+  assert.deepEqual(await choose('own'), [undefined, undefined], 'the old limit is gone');
+  assert.equal(await page.asked('/api/search'), searches + 1);
+});
+
+test('dates: a year over 9999 gives a sentence', async t => {
+  const { page } = await unlocked(t);
+  await page.search('kitchen');
+  await page.days('12026-01-01', '');
+  assert.match(await page.text('#search-results'), /Use a year up to 9999\./u);
+  await page.days('', '9999-12-31');
+  assert.ok((await page.titles()).length > 5);
+  assertQuiet(page);
+});

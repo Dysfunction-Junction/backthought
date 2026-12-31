@@ -1,32 +1,58 @@
-:root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.5; }
-body { margin: 0 auto; max-width: 52rem; padding: 1rem 1.5rem 3rem; }
-h1 { font-size: 1.6rem; margin-bottom: 0.25rem; }
-h2 { font-size: 1.25rem; }
-h3 { font-size: 1.05rem; margin-top: 0; }
-code, pre { font-family: ui-monospace, monospace; font-size: 0.95em; }
-pre { padding: 0.75rem; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 0.4rem; overflow-x: auto; }
-#steps { display: flex; flex-wrap: wrap; gap: 0.5rem; list-style: none; padding: 0; }
-#steps button { border: 1px solid currentColor; border-radius: 0.4rem; background: transparent; color: inherit;
-  padding: 0.35rem 0.7rem; cursor: pointer; font: inherit; }
-#steps button:disabled { opacity: 0.45; cursor: not-allowed; }
-#steps button[aria-current="step"] { font-weight: 700; outline: 2px solid currentColor; }
-section { border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); margin-top: 1rem; padding-top: 0.5rem; }
-button { font: inherit; padding: 0.45rem 1rem; cursor: pointer; }
-form { display: flex; flex-direction: column; gap: 0.5rem; max-width: 34rem; }
-label { display: flex; flex-direction: column; gap: 0.2rem; font-weight: 600; }
-input[type="text"], input[type="password"], select { font: inherit; padding: 0.4rem 0.6rem; }
-.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.4rem; }
-.callout { border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 0.4rem; padding: 0.85rem 1rem; margin: 0.75rem 0; }
-.warning-box { border-width: 2px; }
-.note { font-size: 0.92em; opacity: 0.9; }
-.mode-group { border: 1px solid color-mix(in srgb, currentColor 30%, transparent); border-radius: 0.4rem; padding: 0.6rem 0.9rem; display: flex; flex-direction: column; gap: 0.35rem; }
-.inline-option { flex-direction: row; align-items: center; gap: 0.45rem; font-weight: 500; }
-.disabled-option { opacity: 0.55; }
-.badge { font-size: 0.78em; padding: 0.15rem 0.45rem; border: 1px solid currentColor; border-radius: 0.3rem; margin-left: 0.4rem; font-weight: 600; }
-.badge-warn { border-width: 2px; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; }
-dt { font-weight: 600; }
-dd { margin: 0; }
-.warning { font-weight: 600; }
-details { margin-top: 1rem; }
-footer { margin-top: 2rem; }
+/* The setup page: `base.css` has the colors, type, buttons and fields. */
+body { padding: 28px 20px 56px; }
+body > * { max-width: 760px; margin-inline: auto; }
+header p { color: var(--text-muted); font-size: 14px; margin-top: 8px; }
+main { margin-top: 20px; }
+h3 { font-size: 15px; font-weight: 700; margin-bottom: 6px; }
+code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.95em; }
+code { color: var(--mail); overflow-wrap: anywhere; }
+pre { background: var(--field); border: 1px solid var(--border-field); border-radius: var(--radius-sm); padding: 12px 14px; margin: 12px 0;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+
+#steps { display: flex; flex-wrap: wrap; gap: 4px; background: var(--field); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px; }
+#steps li { flex: 1 1 auto; display: flex; }
+#steps button { flex: 1; background: none; border: 0; border-radius: 9px; padding: 8px 10px; font-size: 13px; font-weight: 600; color: var(--text-muted);
+  white-space: nowrap; }
+#steps button:hover:enabled { color: var(--text); }
+#steps button[aria-current="step"] { background: var(--accent); color: #fff; opacity: 1; }
+
+section, #unlock-banner { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 24px; margin-top: 16px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35), var(--specular); }
+section > * + *, .callout > * + *, form > * + *, details > * + * { margin-top: 12px; }
+section h2 { font-size: 20px; font-weight: 800; letter-spacing: -0.01em; }
+section p, section li, .callout p { color: var(--text-body); font-size: 14.5px; }
+section ol, section .callout ul { list-style: revert; padding-left: 22px; }
+section li + li { margin-top: 4px; }
+[role="status"]:empty { display: none; }
+
+form { max-width: 560px; }
+form label + input, form label + select { margin-top: 6px; }
+label > input[type="text"], label > input[type="password"] { margin-top: 6px; }
+input[type="checkbox"], input[type="radio"] { width: 17px; height: 17px; flex: none; padding: 0; accent-color: #818cf8; vertical-align: -3px; }
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outline-offset: 2px; }
+.mode-group { border: 1px solid var(--border-field); border-radius: var(--radius-sm); padding: 8px 14px 12px; }
+.mode-group legend { padding: 0 6px; font-size: 13px; font-weight: 700; }
+.inline-option { display: flex; align-items: flex-start; gap: 9px; margin-top: 8px; font-size: 14px; font-weight: 500; color: var(--text-body); }
+.disabled-option { color: var(--text-dim); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.callout { background: rgba(255, 255, 255, 0.035); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 14px 16px; }
+.warning-box { background: rgba(245, 158, 11, 0.1); border-color: rgba(245, 158, 11, 0.45); }
+#unlock-banner.warning-box { background: var(--surface); }
+.warning, .warning-box > p { color: #fcd34d; }
+.badge { vertical-align: 3px; margin-left: 8px; }
+.badge-warn { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.12); color: #fcd34d; }
+summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--mail); }
+
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; font-size: 14px; }
+dt { color: var(--text-muted); font-weight: 600; }
+dd { overflow-wrap: anywhere; }
+
+footer { margin-top: 20px; display: grid; gap: 12px; justify-items: start; color: var(--text-muted); font-size: 14px; }
+
+@media (max-width: 480px) {
+  body { padding: 18px 12px 40px; }
+  section, #unlock-banner { padding: 18px 16px; }
+  dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  dd { margin-bottom: 8px; }
+}

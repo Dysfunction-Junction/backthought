@@ -43,10 +43,10 @@ run the standard Windows installation wizard:
   encrypted-index module as normal files on disk (never downloads anything from
   the internet).
 - Adds a **BackThought** icon to your desktop and to the Start Menu. Both open
-  **BackThought Setup** in your browser. The desktop icon is optional: clear
+  BackThought in your browser: the setup the first time, and your vault after that. The desktop icon is optional: clear
   "Create a desktop shortcut" during setup if you do not want it. If you already
   have a shortcut named BackThought that setup did not create, setup leaves it alone.
-- Offers an optional checkbox to launch setup right away, and
+- Offers an optional checkbox to open BackThought right away, and
   optionally adds `<install folder>\bin` to your user `PATH` (preserving every
   other entry and leaving system `PATH` untouched).
 - Uninstall cleanly from **Windows Settings -> Apps -> Installed apps**.
@@ -130,6 +130,29 @@ backthought import /path/to/takeout.zip
 
 ## 3. Search
 
+### In your browser
+
+Double-click the BackThought icon, or run:
+
+```sh
+backthought open
+```
+
+Enter your passphrase. Then you can search, scroll the timeline, read an item, and import another
+Takeout export. The page is served by your own computer (`127.0.0.1`) and loads nothing from the internet.
+Mail and other items are shown as plain text, so nothing in them can run or load.
+
+- **Show only** limits the search and the timeline to mail, calendar or contacts. A whole calendar is one item.
+- **Lock now** clears the page and forgets the passphrase. BackThought also locks itself after 15 minutes without
+  use, and when you close the tab. A lock in one tab locks the others.
+- **An import goes on after a lock** and when you close the tab, and stops by itself when it is done. Unlock again
+  after it. **Stop import** on the lock screen ends it early; you can run the same import again later.
+- While an import runs, search and reading wait until it is finished.
+- Other programs that run under your user account can see the path of an import, and the source and dates that you
+  filter by, but not your search words. See [LIMITS.md](LIMITS.md) for what BackThought cannot protect.
+
+### In a terminal
+
 Search everything in your encrypted working index locally:
 
 ```sh
@@ -137,7 +160,44 @@ backthought search "quarterly invoice"
 backthought search "dentist" --profile me --from 2025-01-01 --until 2026-01-01
 ```
 
-Every result shows its event number, source, and import date.
+Type plain words. A result holds all of them, and the last word also finds longer words that
+start with it (`kay` finds "kayak"). Punctuation does not matter. For a raw SQLite FTS5
+expression, add `--fts`: `backthought search "invoice NOT draft" --fts`.
+
+Every result shows its own date, source, and event number. An item without a date shows
+`imported` and the import date. `--from` and `--until` filter by the item's own date and leave
+out items without one. To filter by import date, use `--imported-from` and `--imported-until`.
+
+Results come best match first. Add `--sort newest` to get the newest of all matches instead; items
+without a date are then last.
+
+List everything by date, newest first, and read one item (use the number after `event`):
+
+```sh
+backthought timeline --from 2025-01-01
+backthought timeline --undated
+backthought show 42
+```
+
+The timeline shows 50 items at a time and then prints the `--before` value for the next page.
+`--undated` also lists items without a date, at the end. `show` prints the readable text. It
+removes HTML from mail, calendar and contact items, and keeps a plain text item as it was written.
+An all-day calendar event shows its days, with the last day included. A calendar time that ends in
+`Z` is UTC; any other is the local time that the calendar holds, with its time zone when it names one.
+The timeline and the date filters still [read such a time as UTC](LIMITS.md#5-calendar-times).
+For a very large item it prints the first part and says so.
+
+**For scripts:** add `--json`. In v0.1 the JSON field `date` was the import date; it is now the
+item's own date or `null`, and `importedAt` is the import date. To keep a value out of the process
+list, send it on stdin after the credential:
+
+| Command | stdin line 1 | stdin line 2 |
+|---|---|---|
+| `search --query-stdin` | passphrase or recovery key | search words |
+| `show --id-stdin` | passphrase or recovery key | item id (JSON field `itemId`) |
+| `timeline --before-stdin` | passphrase or recovery key | page position (JSON field `next`) |
+
+Each needs `--passphrase-stdin` or `--recovery-key-stdin`, and exactly these two lines.
 
 ## 4. Second copy (offline backup)
 

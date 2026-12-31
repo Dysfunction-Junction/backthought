@@ -170,7 +170,7 @@ async function main() {
       assert(existsSync(shortcut), `Missing shortcut: ${shortcut}`);
       const sc = readShortcut(shortcut);
       assert.equal(sc.target.toLowerCase(), launcher.toLowerCase(), `Unexpected target of ${shortcut}`);
-      assert.equal(sc.args, 'wizard', `Unexpected arguments of ${shortcut}`);
+      assert.equal(sc.args, 'open', `Unexpected arguments of ${shortcut}`);
       assert.equal(sc.icon.toLowerCase(), icon.toLowerCase(), `Unexpected icon of ${shortcut}`);
       assert.equal(sc.iconIndex, 0);
     }
@@ -210,14 +210,14 @@ async function main() {
     const hits = JSON.parse(searchRes.stdout);
     assert(hits.results.length >= 1, 'Expected search hit for wizard smoke canary');
 
-    // 7. Start wizard (--no-browser), confirm loopback URL, then kill cleanly.
+    // 7. Start the app as the shortcut does (plus --no-browser), confirm loopback URL, then kill cleanly.
     const sysRoot = process.env.SystemRoot || 'C:\\Windows';
     const wizProc = spawn(join(sysRoot, 'System32', 'cmd.exe'), [
-      '/d', '/s', '/c', `""${launcher}" wizard --vault "${vaultDir}" --no-browser"`,
+      '/d', '/s', '/c', `""${launcher}" open --vault "${vaultDir}" --no-browser"`,
     ], { env: hostileEnv, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: true });
     const wizUrl = await resolveWizardUrl(wizProc);
     spawnSync(join(sysRoot, 'System32', 'taskkill.exe'), ['/PID', String(wizProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    assert(wizUrl, 'Wizard did not print loopback URL');
+    assert(wizUrl, 'BackThought did not print a loopback URL');
 
     // 8. Drop user-keep.txt, hash vault, uninstall silently, and assert clean vault-safe removal.
     const userKeep = join(installDir, 'user-keep.txt');

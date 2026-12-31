@@ -168,6 +168,16 @@ export function secretAndFields(text: string): { secret: Buffer; fields: StdinFi
   return { secret: secretBuffer(first), fields };
 }
 
+/**
+ * A-70: a credential on line 1 and one value (a search query, an item id or a timeline position) on line 2, so the
+ * value never appears in argv. The value is taken as it is and may be empty; exactly two lines are accepted.
+ */
+export async function readSecretAndValue(fd: number, track?: (read: StdinRead) => void): Promise<{ secret: Buffer; value: string }> {
+  const match = /^([^\r\n]*)\r?\n([^\r\n]*)(?:\r?\n)?$/u.exec(await readStdinText(fd, track));
+  if (!match) throw usage('stdin must hold exactly two lines: the credential, then the query, item id or timeline position');
+  return { secret: secretBuffer(match[1]!), value: match[2]! };
+}
+
 /** Read one secret and optional JSON fields from stdin. */
 export async function readSecretAndFields(fd: number, track?: (read: StdinRead) => void): Promise<{ secret: Buffer; fields: StdinFields }> {
   return secretAndFields(await readStdinText(fd, track));

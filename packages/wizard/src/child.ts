@@ -19,6 +19,8 @@ import type { ChildProcess } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 import { validateRawImportPath } from './import-path.ts';
+import { MAX_READ_STDOUT_BYTES, READ_COMMANDS, readArguments, readInput } from './read-side.ts';
+import type { ReadRequest } from './read-side.ts';
 
 /** Exact allowlisted wizard CLI commands (B2, A-60, A-62, A-64). */
 export const WIZARD_COMMANDS = [
@@ -36,6 +38,7 @@ export const WIZARD_COMMANDS = [
   'consent record',
   'consent list',
   'import',
+  ...READ_COMMANDS,
 ] as const;
 export type WizardCommand = (typeof WIZARD_COMMANDS)[number];
 
@@ -70,7 +73,8 @@ export type ChildRequest =
   | (BaseRequest & { command: 'profile list' })
   | (BaseRequest & { command: 'consent record'; profile: ConsentSubjectKind; basis: ConsentBasis; note?: string })
   | (BaseRequest & { command: 'consent list' })
-  | (BaseRequest & { command: 'import'; path: string; profile: ProfileKind });
+  | (BaseRequest & { command: 'import'; path: string; profile: ProfileKind })
+  | (BaseRequest & ReadRequest);
 
 interface CommandSecretSpec {
   count: 0 | 1 | 2;
@@ -94,6 +98,9 @@ const COMMAND_SPECS: Readonly<Record<WizardCommand, CommandSecretSpec>> = {
   'consent record': { count: 1, kind: 'passphrase', fieldsStdin: true },
   'consent list': { count: 1, kind: 'passphrase' },
   'import': { count: 1, kind: 'passphrase', protectOnDisconnect: true },
+  'search': { count: 1, kind: 'passphrase', fieldsStdin: true },
+  'timeline': { count: 1, kind: 'passphrase', fieldsStdin: true },
+  'show': { count: 1, kind: 'passphrase', fieldsStdin: true },
 };
 
 const MAX_STDOUT_BYTES = 4 * 1024 * 1024;
@@ -304,6 +311,11 @@ export function childArguments(
       args.push(requireAbsolutePathOperand(request.path, 'archive path'), `--profile=${request.profile}`, '--timeout=604800');
       break;
     }
+    case 'search':
+    case 'timeline':
+    case 'show':
+      args.push(...readArguments(request as unknown as ReadRequest));
+      break;
     default: {
       const exhaustive: never = cmd;
       throw new Error(`unsupported command: ${String(exhaustive)}`);
@@ -333,6 +345,12 @@ function buildFieldsLine(request: ChildRequest): Buffer | undefined {
       obj.note = request.note;
     }
     return Buffer.from(JSON.stringify(obj) + '\n', 'utf8');
+  }
+  if (request.command === 'search' || request.command === 'timeline' || request.command === 'show') {
+    const value = readInput(request);
+    if (value === undefined) return undefined;
+    if (/[\r\n\0]/u.test(value) || hasLoneSurrogate(value)) throw new Error('the value must be one line of valid text');
+    return Buffer.from(value + '\n', 'utf8');
   }
   return undefined;
 }
@@ -496,12 +514,13 @@ export class ChildRunner {
     this.#running.set(child, tracked);
     if (group !== undefined) this.#groups.set(group, { task: undefined, protectOnDisconnect });
 
+    const maxStdout = (READ_COMMANDS as readonly string[]).includes(request.command) ? MAX_READ_STDOUT_BYTES : MAX_STDOUT_BYTES;
     const out: Buffer[] = [];
     let outBytes = 0;
     const errs: Buffer[] = [];
     let errBytes = 0;
     child.stdout?.on('data', chunk => {
-      if (outBytes + chunk.length <= MAX_STDOUT_BYTES) out.push(Buffer.from(chunk));
+      if (outBytes + chunk.length <= maxStdout) out.push(Buffer.from(chunk));
       outBytes += chunk.length;
     });
     child.stderr?.on('data', chunk => {
@@ -526,7 +545,7 @@ export class ChildRunner {
         this.#running.delete(child);
         if (group !== undefined && this.#groups.has(group)) void this.#stopGroup(group);
         payload?.fill(0);
-        const stdout = outBytes <= MAX_STDOUT_BYTES ? Buffer.concat(out).toString('utf8') : '';
+        const stdout = outBytes <= maxStdout ? Buffer.concat(out).toString('utf8') : '';
         const stderr = Buffer.concat(errs).toString('utf8');
         let json: unknown;
         try {

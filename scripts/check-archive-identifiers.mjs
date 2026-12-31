@@ -3,6 +3,7 @@
 // Usage:
 //   node scripts/check-archive-identifiers.mjs --dir <assets-dir> --expected <file1,file2,...>
 //   node scripts/check-archive-identifiers.mjs --self-test
+import { isUtf8 } from 'node:buffer';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -25,7 +26,7 @@ const SCAN_PATHS = join(REPO_ROOT, 'packaging', 'npm', 'scan-paths.mjs');
 
 const NESTED_ARCHIVE_EXTS = new Set(['.zip', '.tar', '.gz', '.tgz', '.xz', '.bz2', '.7z', '.rar']);
 const ALLOWED_TEXT_EXTS = new Set([
-  '.js', '.mjs', '.cjs', '.json', '.md', '.txt', '.html', '.css', '.cmd', '.sh', '.ps1', '.sha256', '.yaml', '.yml',
+  '.js', '.mjs', '.cjs', '.json', '.md', '.txt', '.html', '.css', '.svg', '.cmd', '.sh', '.ps1', '.sha256', '.yaml', '.yml',
 ]);
 const ALLOWED_EXTENSIONLESS_TEXT = new Set(['LICENSE', 'THIRD_PARTY_NOTICES', 'SHA256SUMS', 'backthought']);
 const ARCHIVE_TARGET_RE = /^(backthought-[^/]+-(win32-x64|linux-x64))\.(zip|tar\.gz)$/u;
@@ -268,6 +269,12 @@ function scanSingleArchive(archivePath, archiveName, pin, errors, logs) {
         continue;
       }
 
+      // An SVG is an image in text form: bytes that are not text could hide something from the scan below.
+      if (extname(entry.name).toLowerCase() === '.svg' && !isUtf8(entry.data)) {
+        errors.push(`${archiveName}:${entry.name}: SVG file is not valid UTF-8 text`);
+        continue;
+      }
+
       // Write regular text file exclusively ('wx') to isolated temp extraction directory for check-identifiers.mjs + Gitleaks.
       const outPath = join(extractDir, ...entry.name.split('/'));
       mkdirSync(dirname(outPath), { recursive: true });
@@ -483,6 +490,16 @@ export function runSelfTest() {
     );
     runCase('altered-node-license', packTarGz(licBad), false);
 
+    // 5c. An SVG is scanned in full as text: a clean one passes.
+    const withSvg = data => [...baseEntries(), { name: `${baseName}/app/node_modules/foundry-wizard/static/icon.svg`, data, mode: 0o644 }];
+    const svg = comment => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><!-- ${comment} --></svg>\n`, 'utf8');
+    runCase('clean-svg', packTarGz(withSvg(svg('icon'))), true);
+    // An identifier in it, such as the home path that some editors write -> MUST FAIL.
+    runCase('planted-svg-path', packTarGz(withSvg(svg(fakePosixHome))), false);
+    // A binary file with that name, without the NUL bytes or the magic number that the general check knows -> MUST FAIL.
+    const binarySvg = runCase('binary-svg', packTarGz(withSvg(Buffer.from([0x3c, 0x73, 0x76, 0x67, 0x3e, 0xff, 0xd8, 0x80, 0xc1]))), false);
+    assert.match(binarySvg.errors.join('; '), /SVG file is not valid UTF-8 text/u);
+
     // 6. Clean ZIP with exact Node binary also passes; nested archive fails.
     const zipCleanDir = join(work, 'zip-clean');
     mkdirSync(zipCleanDir, { recursive: true });
@@ -496,7 +513,7 @@ export function runSelfTest() {
     const zipRes = scanReleaseAssets(zipCleanDir, [zipFile], syntheticPin);
     assert.equal(zipRes.ok, true, `Clean ZIP self-test failed: ${zipRes.errors.join('; ')}`);
 
-    console.log('Archive identifier scanner self-test passed (all 6 negative cases rejected, clean tar.gz and zip passed).');
+    console.log('Archive identifier scanner self-test passed (all 8 negative cases rejected, clean tar.gz and zip passed).');
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

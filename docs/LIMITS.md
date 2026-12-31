@@ -72,10 +72,10 @@ account while the vault is unlocked.
 | A person asks for their data to be removed | Yes, with the limits in 5.7 | Key destruction |
 | Supply-chain compromise of a dependency | Reduced | Minimal dependencies, pinned versions, hash-verified releases |
 
-Network exposure in v1 is zero listening ports except the loopback wizard, which binds
+Network exposure in v1 is zero listening ports except the loopback wizard and app page (one server), which binds
 `127.0.0.1` on a random port, exchanges a one-time token for an `HttpOnly` `SameSite=Strict`
 cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, serves the page with
-`Referrer-Policy: same-origin` (everything else `no-referrer`), and serves a fixed endpoint list (A-59, A-60).
+`Referrer-Policy: same-origin` (everything else `no-referrer`), and serves a fixed endpoint list (A-59, A-60, A-71).
 <!-- /ARCH-10 -->
 
 ## 4. Platform and signing status (Windows Smart App Control)
@@ -93,3 +93,10 @@ cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, se
 - **Supported v1 platforms:** Windows 10/11 (x64 only; Windows on ARM64 is
   refused) and Linux (x86_64 with glibc 2.35 or later; musl and root installs
   are refused). macOS is deferred.
+
+## 5. Calendar times
+
+BackThought does not convert time zones. When a calendar gives a time with a zone name
+(`America/Chicago`) or with no zone, `backthought show` prints the local time as the calendar
+holds it. The item date of that calendar, its place in the timeline and the date filters read
+the same time as UTC, so they can be off by some hours, and near midnight by one day.

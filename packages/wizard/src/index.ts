@@ -12,6 +12,8 @@ export {
   STEP4_FAT32_REFUSAL, STEP4_MODE_A_LABEL, STEP4_SAME_DISK_WARNING, STEP4_SKIP_WARNING,
   STEP4_UNKNOWN_DISK_WARNING, STEP6_SHIPPED_PRODUCTS, STEP6_STALE_COPY_WARNING, STEP6_WALKTHROUGH,
 } from './copy-text.ts';
+export { readAnswer, readArguments, readInput, readRequest } from './read-side.ts';
+export type { ReadCommand, ReadRequest, ReadSource } from './read-side.ts';
 export { PassphraseHolder, DEFAULT_IDLE_WIPE_MS } from './passphrase.ts';
 export { openBrowser, openerCommand } from './open.ts';
 export { detectCloudSync, cloudSyncWarningText } from './cloud-sync.ts';

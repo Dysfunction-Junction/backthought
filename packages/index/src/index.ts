@@ -2,12 +2,15 @@ export { IndexError, openSqlDriver, SQLCIPHER_PARAMETERS, verifySqlCipherAddon }
 export type { IndexPolicy, OpenOptions, SqlDriver, SqlStatement, SqlValue } from './driver.ts';
 export { applyIncremental, blobTombstone, initializeSchema } from './projection.ts';
 export type { DeriveItem, ProjectionOptions, ProjectionResult } from './projection.ts';
-export { search } from './search.ts';
-export type { SearchHit, SearchOptions } from './search.ts';
+export { MAX_QUERY_WORDS } from './query.ts';
+export { search, timeline } from './search.ts';
+export type {
+  IndexedItem, ItemFilters, SearchHit, SearchOptions, TimelineCursor, TimelineOptions, TimelinePage,
+} from './search.ts';
 export {
-  assertKeyringNotOlder, authenticateCopyKeyring, openItemKeyLookup, readIndexGeneration, readProvenIndexGeneration, rebuildIndex, removeStatusScratch, rebuildIndexUnlessCurrent, searchIndex,
-  updateIndex,
+  assertKeyringNotOlder, authenticateCopyKeyring, openItemKeyLookup, readIndexGeneration, readProvenIndexGeneration, rebuildIndex, removeStatusScratch, rebuildIndexUnlessCurrent,
+  readIndexItem, searchIndex, timelineIndex, updateIndex,
 } from './store.ts';
 export type {
-  AuthenticatedCopyKeyring, IndexGeneration, IndexItemKeyLookup, IndexStoreOptions, ProvenIndexGeneration, RebuildResult, TombstoneSet,
+  AuthenticatedCopyKeyring, IndexGeneration, IndexItemKeyLookup, IndexItemRecord, IndexStoreOptions, ProvenIndexGeneration, RebuildResult, TombstoneSet,
 } from './store.ts';

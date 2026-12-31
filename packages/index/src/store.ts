@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import {
   closeSync, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync,
   rmSync, unlinkSync, writeSync,
@@ -10,18 +10,19 @@ import { platform } from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
-  createUnlockSession, decodeKeyring, decodeVaultMetadata, insideCopy, isIndexOnlyKeyring, openVaultReplay, rankedLock,
+  collectionIdKey, createUnlockSession, decodeKeyring, decodeVaultMetadata, insideCopy, isIndexOnlyKeyring, openVaultReplay, rankedLock,
   readVaultMetadata, retireIndexKey, snapshotCredential, stageIndexKey, tombstoneKey, unlockVault, writeIndexKeyring,
 } from 'vault';
 import type { CopyReadReport, SecondCopyRead, Unlock, UnlockSession, VaultCredential, VerifyOptions } from 'vault';
 import { assertIndexPolicy, IndexError, openSqlDriver, transaction } from './driver.ts';
 import type { IndexPolicy, SqlDriver, SqlStatement } from './driver.ts';
 import {
-  applyIncremental, applyRebuild, assertSchema, INDEXED_VAULT_META, initializeSchema, OutdatedSchemaError, validateVersion,
+  applyIncremental, applyRebuild, assertSchema, clearingFrames, INDEXED_VAULT_META, initializeSchema, OutdatedSchemaError,
+  validateVersion,
 } from './projection.ts';
 import type { ProjectionOptions, ProjectionResult } from './projection.ts';
-import { search } from './search.ts';
-import type { SearchOptions } from './search.ts';
+import { search, timeline } from './search.ts';
+import type { SearchHit, SearchOptions, TimelineOptions, TimelinePage } from './search.ts';
 
 export interface IndexStoreOptions {
   directory: string;
@@ -1194,8 +1195,8 @@ export function rebuildIndex(options: IndexStoreOptions): RebuildResult {
   });
 }
 
-/** Search only a current generation. Updating or rebuilding has a separate memory budget. */
-export function searchIndex(options: IndexStoreOptions, query: string, filters?: SearchOptions) {
+/** Read only a current generation. Updating or rebuilding has a separate memory budget. */
+function readCurrent<T>(options: IndexStoreOptions, work: (db: SqlDriver, input: Capture, ctx: Context) => T): T {
   refuseSecondCopy(options);
   return withCatalog(options, ctx => {
     const { active, snapshot, last_seq: last, staged, retiring } = readCatalog(ctx.catalog);
@@ -1211,12 +1212,84 @@ export function searchIndex(options: IndexStoreOptions, query: string, filters?:
         if (current?.deriver_version !== validateVersion(options.projection ?? {}) || current.last_event_seq !== last) {
           throw stale();
         }
-        const hits = search(db, query, filters);
+        const result = work(db, input, ctx);
         input.checkKeys();
-        return hits;
+        return result;
       });
     } finally {
       input.close();
+    }
+  });
+}
+
+export function searchIndex(options: IndexStoreOptions, query: string, filters?: SearchOptions): SearchHit[] {
+  return readCurrent(options, db => search(db, query, filters));
+}
+
+export function timelineIndex(options: IndexStoreOptions, filters?: TimelineOptions): TimelinePage {
+  return readCurrent(options, db => timeline(db, filters));
+}
+
+export interface IndexItemRecord {
+  itemId: string;
+  eventSeq: number;
+  source: string;
+  profile: string;
+  sourceAt: string | null;
+  importedAt: string;
+  title: string | null;
+  mime: string | null;
+}
+
+/**
+ * Read one visible item's original from the vault. Undefined when the index lists no such item: an unknown, hidden,
+ * erased or redacted item has no row, so the caller cannot tell them apart. `read` gets the plaintext frames; each
+ * frame is borrowed until the next one and then zeroed. The rest of the blob is always read, so every frame is
+ * authenticated, and the whole must have the blob id that the item's event names.
+ *
+ * `read` must be synchronous: the frames and the index are closed when it returns. The blob id is checked after `read`,
+ * so its result must have no effect outside (output, a file, a message) before `readIndexItem` returns it.
+ */
+export function readIndexItem<T>(
+  options: IndexStoreOptions, itemId: string, read: (item: IndexItemRecord, frames: Iterable<Uint8Array>) => T,
+): T | undefined {
+  return readCurrent(options, (db, input, ctx) => {
+    const row = db.prepare(`
+      SELECT i.item_id, i.event_seq, i.source, i.profile, i.source_at, i.imported_at, i.title, i.mime, i.blob_id, i.key_id,
+        b.segment, b.file, b.offset, b.length, b.header_sha256
+      FROM items i JOIN blob_locator b ON b.collection=i.collection AND b.blob_id=i.blob_id WHERE i.item_id=?
+    `).get(itemId);
+    if (!row) return undefined;
+    const key = input.ring.keys.get(row.key_id as string);
+    if (!key) throw new IndexError('KEY', 'The collection key of a listed item is unavailable.');
+    const idKey = collectionIdKey(key, ctx.vaultId);
+    const identity = createHmac('sha256', idKey);
+    idKey.fill(0);
+    const status: { complete: boolean; failure?: { error: unknown } } = { complete: false };
+    const plaintext = clearingFrames(input.replay, {
+      segment: row.segment as number, stream: row.file as string, offset: row.offset as number,
+      encodedLength: row.length as number, headerSha256: row.header_sha256 as string,
+    }, status);
+    const frames = (function* () {
+      for (const frame of plaintext) {
+        identity.update(frame);
+        yield frame;
+      }
+    })();
+    // Keep ownership here, so a reader that stops early cannot stop the authentication.
+    const borrowed = { [Symbol.iterator]: () => ({ next: () => frames.next() }) };
+    try {
+      const result = read({
+        itemId: row.item_id as string, eventSeq: row.event_seq as number, source: row.source as string,
+        profile: row.profile as string, sourceAt: row.source_at as string | null, importedAt: row.imported_at as string,
+        title: row.title as string | null, mime: row.mime as string | null,
+      }, borrowed);
+      if (status.failure) throw status.failure.error;
+      if (!status.complete) for (const _frame of frames) { /* Authenticate and clear the rest. */ }
+      if (identity.digest('hex') !== row.blob_id) throw new IndexError('FORMAT', 'The item does not match its blob id.');
+      return result;
+    } finally {
+      frames.return();
     }
   });
 }

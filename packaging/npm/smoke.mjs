@@ -119,7 +119,7 @@ assert.deepEqual(JSON.parse(readFileSync(join(installed, 'node_modules/importers
     assert.equal(exchange.status, 303);
     const cookie = (exchange.headers['set-cookie']?.[0] ?? '').split(';')[0];
     assert.match(cookie, new RegExp(`^backthought_wizard_${port}=[0-9a-f]{64}$`, 'u'));
-    for (const path of ['/', '/wizard.css', '/wizard.js']) {
+    for (const path of ['/', '/app', '/wizard.css', '/wizard.js', '/base.css', '/app.css', '/app.js', '/app-parts.js', '/app-session.js', '/icon.svg']) {
       const res = await http('GET', path, { Host: host, Cookie: cookie });
       assert.equal(res.status, 200, `installed static ${path}`);
       assert.equal(res.headers['referrer-policy'], 'same-origin');

@@ -19,6 +19,15 @@ export interface ParsedCalendarEvent {
   location?: string;
   dtstart?: string;
   dtend?: string;
+  /** `dtstart` / `dtend` was a date without a time (an all-day event). Absent otherwise; never stored or indexed. */
+  startsAllDay?: true;
+  endsAllDay?: true;
+  /**
+   * `dtstart` / `dtend` was a local time, which is read as UTC (A-36: zones are not resolved). The value is its TZID, or
+   * '' for a floating time or a name that cannot be shown. Absent for a real instant; never stored or indexed.
+   */
+  startZone?: string;
+  endZone?: string;
   dtstamp?: string;
   status?: string;
   rrule?: string;
@@ -44,6 +53,28 @@ function cleanMailto(value: string): string {
   return value.replace(/^mailto:/i, '').trim();
 }
 
+/** True when a normalized date value came from a date without a time: `VALUE=DATE`, or a bare `YYYYMMDD`. */
+function isAllDay(raw: string, params: Parameters<typeof getParamValue>[0], normalized: string | undefined): boolean {
+  if (!normalized?.endsWith('T00:00:00Z')) return false;
+  return /^\d{8}$/.test(raw) || getParamValue(params, 'VALUE')?.toUpperCase() === 'DATE';
+}
+
+const LOCAL_TIME = /^(?:\d{8}T\d{6}|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/i;
+const MAX_ZONE_CHARS = 64;
+
+/** The zone mark of a normalized time that had no UTC offset (see `startZone`), or undefined for an instant. */
+function localZone(raw: string, params: Parameters<typeof getParamValue>[0], normalized: string | undefined): string | undefined {
+  if (normalized === undefined || !LOCAL_TIME.test(raw)) return undefined;
+  const zone = getParamValue(params, 'TZID') ?? '';
+  if (/^(?:etc\/)?utc$/i.test(zone)) return undefined;
+  return zone.length <= MAX_ZONE_CHARS && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(zone) ? zone : '';
+}
+
+interface DateMark {
+  allDay?: boolean;
+  zone?: string;
+}
+
 /** Parses RFC 5545 iCalendar content into calendar metadata and VEVENT records. */
 export function parseIcalendar(icsText: string): ParsedCalendar {
   const cleaned = icsText.replace(/^\ufeff/, '');
@@ -54,6 +85,10 @@ export function parseIcalendar(icsText: string): ParsedCalendar {
   const events: ParsedCalendarEvent[] = [];
   let inEvent = false;
   let current: ParsedCalendarEvent | null = null;
+  // The marks of the current event's last DTSTART and DTEND. They are written once, at END:VEVENT, and only when set:
+  // `delete` would turn every event into a dictionary object, which takes more than twice the memory.
+  let start: DateMark = {};
+  let end: DateMark = {};
 
   for (const rawLine of unfolded.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -63,10 +98,18 @@ export function parseIcalendar(icsText: string): ParsedCalendar {
     if (upper === 'BEGIN:VEVENT') {
       inEvent = true;
       current = { attendees: [], categories: [] };
+      start = {};
+      end = {};
       continue;
     }
     if (upper === 'END:VEVENT') {
-      if (current) events.push(current);
+      if (current) {
+        if (start.allDay) current.startsAllDay = true;
+        if (end.allDay) current.endsAllDay = true;
+        if (start.zone !== undefined) current.startZone = start.zone;
+        if (end.zone !== undefined) current.endZone = end.zone;
+        events.push(current);
+      }
       current = null;
       inEvent = false;
       continue;
@@ -101,9 +144,11 @@ export function parseIcalendar(icsText: string): ParsedCalendar {
         break;
       case 'DTSTART':
         current.dtstart = normalizeTimestamp(rawVal);
+        start = { allDay: isAllDay(rawVal, params, current.dtstart), zone: localZone(rawVal, params, current.dtstart) };
         break;
       case 'DTEND':
         current.dtend = normalizeTimestamp(rawVal);
+        end = { allDay: isAllDay(rawVal, params, current.dtend), zone: localZone(rawVal, params, current.dtend) };
         break;
       case 'DTSTAMP':
         current.dtstamp = normalizeTimestamp(rawVal);

@@ -17,6 +17,7 @@
 import { Buffer } from 'node:buffer';
 import type { DeriveItem, ProjectionOptions } from 'foundry-index';
 import type { ParsedCalendarEvent } from 'importers';
+import { oneLine, withoutHtml } from './html.ts';
 
 /** Not 1: an index built with the default (plain-text-only) deriver is rebuilt instead of trusted. */
 export const DERIVER_VERSION = 2;
@@ -64,17 +65,17 @@ export function chunkPlainText(text: string): string[] {
   return chunks;
 }
 
-/** Copy at most `MAX_DERIVE_BYTES`; `truncated` says whether the item had more bytes. */
-function copyFrames(frames: Iterable<Uint8Array>): { bytes: Buffer; truncated: boolean } {
+/** Copy at most `limit` bytes; `truncated` says whether the item had more bytes. */
+function copyFrames(frames: Iterable<Uint8Array>, limit = MAX_DERIVE_BYTES): { bytes: Buffer; truncated: boolean } {
   const parts: Buffer[] = [];
   let total = 0;
   let truncated = false;
   for (const frame of frames) {
-    if (total >= MAX_DERIVE_BYTES) { // keep iterating so the index can authenticate the rest
+    if (total >= limit) { // keep iterating so the index can authenticate the rest
       if (frame.length > 0) truncated = true;
       continue;
     }
-    const take = Math.min(frame.length, MAX_DERIVE_BYTES - total);
+    const take = Math.min(frame.length, limit - total);
     if (take < frame.length) truncated = true;
     const copy = Buffer.alloc(take);
     copy.set(frame.subarray(0, take));
@@ -90,6 +91,8 @@ function copyFrames(frames: Iterable<Uint8Array>): { bytes: Buffer; truncated: b
 class TextBudget {
   readonly #pieces: string[] = [];
   #left: number;
+  /** True when some text did not fit. (`full` is also true when the text fits exactly.) */
+  cut = false;
 
   constructor(limit = MAX_TEXT_BYTES) {
     this.#left = limit;
@@ -101,7 +104,10 @@ class TextBudget {
 
   /** Add one piece; returns false when the cap is reached (the piece may have been cut to fit). */
   add(piece: string): boolean {
-    if (this.#left <= 0) return false;
+    if (this.#left <= 0) {
+      if (piece) this.cut = true;
+      return false;
+    }
     const size = Buffer.byteLength(piece);
     if (size <= this.#left) {
       this.#pieces.push(piece);
@@ -115,6 +121,7 @@ class TextBudget {
     while (cut > 0 && cut < head.length && (head[cut]! & 0xc0) === 0x80) cut--;
     this.#pieces.push(head.subarray(0, cut).toString('utf8'));
     this.#left = 0;
+    this.cut = true;
     return false;
   }
 
@@ -152,11 +159,33 @@ function closeTruncatedCalendar(ics: string): string {
 
 const person = (a: { name?: string; address: string }) => (a.name ? `${a.name} <${a.address}>` : a.address);
 
-/** One event's lines. The calendar name is rendered once per item, at the top, not per event. */
-function eventText(ev: ParsedCalendarEvent): string {
+/** The last day of an all-day event: DTEND is the day after it. Never before the first day. */
+function lastDay(ev: ParsedCalendarEvent): string {
+  const day = new Date(Date.parse(ev.dtend!) - 86_400_000).toISOString().slice(0, 10);
+  const first = ev.dtstart?.slice(0, 10);
+  return first !== undefined && day < first ? first : day;
+}
+
+/** A local time without the Z that would make it an instant, and its zone name when there is one. */
+const localTime = (value: string, zone: string) => value.replace(/Z$/u, '') + (zone ? ` (${zone})` : '');
+
+/**
+ * One event's lines. The calendar name is rendered once per item, at the top, not per event. `shown` (display only,
+ * A-70) writes an all-day date as a day, and a time without a UTC offset as local time. The indexed text never does: that would need a new `DERIVER_VERSION`.
+ */
+function eventText(ev: ParsedCalendarEvent, shown: boolean): string {
   const lines = [`Event: ${ev.summary ?? '(untitled event)'}`];
-  if (ev.dtstart) lines.push(`Start: ${ev.dtstart}`);
-  if (ev.dtend) lines.push(`End: ${ev.dtend}`);
+  let { dtstart, dtend } = ev;
+  if (shown && dtstart) {
+    if (ev.startsAllDay) dtstart = dtstart.slice(0, 10);
+    else if (ev.startZone !== undefined) dtstart = localTime(dtstart, ev.startZone);
+  }
+  if (shown && dtend) {
+    if (ev.endsAllDay) dtend = lastDay(ev);
+    else if (ev.endZone !== undefined) dtend = localTime(dtend, ev.endZone);
+  }
+  if (dtstart) lines.push(`Start: ${dtstart}`);
+  if (dtend) lines.push(`End: ${dtend}`);
   if (ev.location) lines.push(`Location: ${ev.location}`);
   if (ev.organizer) lines.push(`Organizer: ${person(ev.organizer)}`);
   if (ev.attendees.length > 0) lines.push(`Attendees: ${ev.attendees.map(person).join(', ')}`);
@@ -175,8 +204,74 @@ export function itemText(parsers: Parsers, mime: string | null, bytes: Buffer, t
   return renderItem(parsers, mime, bytes, truncated, budget) ? budget.text() : undefined;
 }
 
-/** Render the item's text into `budget`. False when its type has no text deriver. A parse failure adds no text. */
-function renderItem(parsers: Parsers, mime: string | null, bytes: Buffer, truncated: boolean, budget: TextBudget): boolean {
+/**
+ * A-70: `show` parses this much of a calendar. Parsed events take many times their size in memory: 8 MiB of small events
+ * brought `show` with a passphrase to its 256 MiB ceiling on Linux. The text of such a calendar is cut at 1 MiB anyway.
+ */
+export const MAX_SHOWN_CALENDAR_BYTES = 4 * 1024 * 1024;
+
+/**
+ * A-70: the readable text of one item for display, from its plaintext frames (`shownText`). Null when its type has no
+ * text. `truncated`: the item is larger than the part that is parsed, or its text is larger than `MAX_TEXT_BYTES`.
+ */
+export function displayText(parsers: Parsers, mime: string | null, frames: Iterable<Uint8Array>): { text: string | null; truncated: boolean } {
+  const { bytes, truncated } = copyFrames(frames, mediaType(mime) === 'text/calendar' ? MAX_SHOWN_CALENDAR_BYTES : undefined);
+  try {
+    const budget = new TextBudget();
+    if (!renderItem(parsers, mime, bytes, truncated, budget, true)) return { text: null, truncated: false };
+    return { text: shownText(mime, budget.text().replace(/\r\n?/gu, '\n')).trim(), truncated: truncated || budget.cut };
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+/** A-70: text for display. Markup in a plain text item is what its author wrote, so it stays; other types lose HTML. */
+export function shownText(mime: string | null, text: string): string {
+  return mediaType(mime) === 'text/plain' ? text : withoutHtml(text);
+}
+
+/**
+ * A-70: the text of an item's timeline snippet, from its first chunk. The title and the date of a mail are shown beside
+ * it, so its snippet starts at the body: after the first blank line, which `renderItem` writes between the header lines
+ * and the body. Without a body in the first chunk it is the sender. Nothing inside the body is removed.
+ */
+export function timelineText(mime: string | null, head: string | null): string {
+  const text = head ?? '';
+  if (mediaType(mime) !== 'message/rfc822') return shownText(mime, text);
+  const blank = text.indexOf('\n\n');
+  const body = blank === -1 ? '' : shownText(mime, text.slice(blank + 2));
+  if (body.trim()) return body;
+  return /^From: (.+)$/mu.exec(blank === -1 ? text : text.slice(0, blank))?.[1] ?? '';
+}
+
+/** A MIME type without its parameters, in lower case. */
+function mediaType(mime: string | null): string {
+  return (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();
+}
+
+/** The first line `renderItem` writes for each type, and the text it writes when the item has no title. */
+const TITLE_LINES: ReadonlyMap<string, RegExp> = new Map([ // a Map: the MIME type is stored data, such as `constructor`
+  ['message/rfc822', /^Subject: (?!\(no subject\)$)(.+)$/mu],
+  ['text/vcard', /^Contact: (.+)$/mu],
+  ['text/calendar', /^(?:Calendar|Event): (?!\(untitled event\)$)(.+)$/mu],
+]);
+const MAX_TITLE_CHARS = 200;
+
+/**
+ * A-70: an item's title. The importers store none, so it is read from the first line of the item's text (`head`: the
+ * text or its first chunk): the subject of a mail, the name of a contact, or the name of a calendar (its first event
+ * when it has none). Existing vaults need no new import and no index rebuild for it.
+ */
+export function itemTitle(stored: string | null, mime: string | null, head: string | null): string | null {
+  const first = (head ?? '').trimStart().split('\n', 1)[0]!.trimEnd();
+  const title = stored ?? TITLE_LINES.get(mediaType(mime))?.exec(first)?.[1] ?? '';
+  return oneLine(shownText(mime, title), MAX_TITLE_CHARS) || null;
+}
+
+/** Render the item's text into `budget`. False when its type has no text deriver. A parse failure adds no text. `shown`: see `eventText`. */
+function renderItem(
+  parsers: Parsers, mime: string | null, bytes: Buffer, truncated: boolean, budget: TextBudget, shown = false,
+): boolean {
   const type = (mime ?? '').split(';', 1)[0]!.trim().toLowerCase();
   if (!['message/rfc822', 'text/vcard', 'text/calendar', 'text/plain'].includes(type)) return false;
   try {
@@ -202,7 +297,8 @@ function renderItem(parsers: Parsers, mime: string | null, bytes: Buffer, trunca
       // Bounded while it is built: the name once, then events until the 1 MiB cap.
       if (calendar.calendarName) budget.add(`Calendar: ${calendar.calendarName}\n\n`);
       calendar.events.forEach((ev, i) => {
-        if (!budget.full) budget.add((i > 0 ? '\n\n' : '') + eventText(ev));
+        if (budget.full) budget.cut = true;
+        else budget.add((i > 0 ? '\n\n' : '') + eventText(ev, shown));
       });
     } else {
       budget.add(new TextDecoder().decode(bytes));

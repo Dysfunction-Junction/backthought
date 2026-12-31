@@ -1,6 +1,6 @@
 # BackThought
 
-> Status: **v0.1.1** (public release, `Dysfunction-Junction/backthought`). Formerly working name "Foundry" (`D-26`).
+> Status: the latest public release is **v0.2.0** (`Dysfunction-Junction/backthought`). Formerly working name "Foundry" (`D-26`).
 
 BackThought is an offline personal databank that runs on a computer you own. You point it at
 your data exports (starting with Google Takeout), it encrypts everything into an append-only,
@@ -25,6 +25,8 @@ nothing stays running in the background.
    reader (`packages/vault/reference/reader.py`).
 4. **Encrypted local search (`backthought search`):** SQLCipher-encrypted working index
    (fail-closed, FTS5 BM25) over everything imported, with zero network traffic.
+   `backthought open` shows it as a page in your browser, served by your own computer: search, a timeline, a
+   reader and import. It locks itself, and ends when you close it.
 5. **Offline second copy & restore drill (`backthought vault copy/seal/drill/restore`):**
    Mode B external-drive sessions (FAT32 refused), rollback/tamper detection, printable text
    and QR anchors, OS reminder scheduling, write-once ISO export, and read-only restore
@@ -69,7 +71,8 @@ uninstall, and troubleshooting steps.
 
 ```sh
 backthought check
-backthought wizard
+backthought wizard   # set up once
+backthought open     # search, timeline and reading in your browser
 ```
 
 Or command-line only:

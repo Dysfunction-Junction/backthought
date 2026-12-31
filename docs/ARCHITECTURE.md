@@ -49,7 +49,7 @@ One repository, one workspace. Runtime target: Node.js 24 LTS or newer (pinned i
 | `packages/importers` | Archive reader and per-source importers and derivers | `vault`, `index` |
 | `packages/profiles` | Profiles, collections, consent, sensitivity rules | `vault` |
 | `packages/cli` | The `foundry` command | all of the above |
-| `packages/wizard` | Loopback web UI: static assets plus a server that lives only while open (zero runtime deps; spawns `foundry` CLI per A-59) | Nothing in this repo: it runs the `cli` as a child process, and `cli` starts it (A-59) |
+| `packages/wizard` | Loopback web UI, the setup and the app page (D-28): static assets plus a server that lives only while open (zero runtime deps; spawns `foundry` CLI per A-59) | Nothing in this repo: it runs the `cli` as a child process, and `cli` starts it (A-59) |
 
 Dependency policy: `vault` and `facts-ledger` have zero runtime npm dependencies. Every
 other runtime dependency needs a line in `docs/DEPENDENCIES.md` (name, license, why it
@@ -529,7 +529,7 @@ relies on the platform for protection of any copies left by the filesystem.
 
 ### 5.6 Unlocking without a daemon
 
-There is no background agent process holding keys; the one exception is the loopback setup wizard while it is open (A-60: holds the passphrase in one unpooled `Buffer`, wiped at once when the page's close beacon arrives, on exit, Ctrl+C, or 15 minutes without a user step action; a program running as the user can read process memory while it is open). A `KeyCache` port offers three behaviours:
+There is no background agent process holding keys; the one exception is the loopback server of the setup wizard and the app page while it is open (A-60, A-71: holds the passphrase in one unpooled `Buffer`, wiped at once when the page's close beacon arrives, on exit, Ctrl+C, or 15 minutes without use; an import that was started may finish after that; a program running as the user can read process memory while it is open). A `KeyCache` port offers three behaviours:
 
 | Adapter | Behaviour |
 |---|---|
@@ -707,16 +707,21 @@ HMACs also exclude imported copies of the original bytes.
 
 ### 6.3 Search
 
-1. Full text: FTS5 with BM25, filters on date, source, profile, collection, tier.
+1. Full text: FTS5 with BM25, filters on item date, import date, source, profile, collection, tier.
+   The input is plain words: all are required, and the last one also matches as a prefix. A raw FTS5
+   expression needs `--fts` (A-70).
 2. Semantic (Tier 1+): brute-force scan of int8 vectors. The predecessor measured roughly a
    third of a second over about fifty thousand chunks on a two-core low-power CPU; the
    number must be re-measured here before it is quoted anywhere.
-3. Results always carry `item_id`, `event_seq`, source and import date so an answer can cite them.
+3. Results always carry `item_id`, `event_seq`, source, item date (or null) and import date so an answer can cite them.
+4. `timeline` lists items by (item date, event number), newest first. `show` reads one item from the
+   vault itself, not from index chunks, and answers the same for an unknown and a hidden item (A-70).
 
 Managed search checks the published generation against the verified vault boundary.
 A stale generation requires a separate index update before it can serve results.
-Full-text ranking keeps the best BM25 chunk per item. Date filters use the event's
-import time, with an inclusive lower bound and an exclusive upper bound.
+Full-text ranking keeps the best BM25 chunk per item. `--from` and `--until` use the item's own
+date and leave out items without one; `--imported-from` and `--imported-until` use the event's
+import time. Each lower bound is inclusive and each upper bound is exclusive.
 
 ## 7. Importers
 
@@ -865,6 +870,8 @@ from the process's own peak-usage counter. A ceiling may be raised only by a rec
 | Any command that runs the passphrase KDF | 256 MiB | scrypt needs about 128 MiB for under two seconds (applies to `init`, `vault reset-passphrase`, and any passphrase-unlocked command including `search`) |
 | `import` | 256 MiB | Independent of archive size |
 | `search` (recovery key / no passphrase KDF) | 192 MiB | Full text; vectors scanned in batches (passphrase-unlocked `search` falls under the 256 MiB passphrase-KDF row above; see A-39) |
+| `timeline` (recovery key / no passphrase KDF) | 192 MiB | Reads the index as `search` does (A-70) |
+| `show` | 256 MiB | Parses an item as `import` does, at most its first 8 MiB, or 4 MiB of a calendar (A-70). Measured 2026-12-30 on Windows with a passphrase: 208.7 MiB for a mail over 14 MB, up to 221.7 MiB for a dense calendar. Parsing all of an 8 MB calendar (about 80,000 small events) needed 255.6 MiB on Linux |
 | Wizard server | 192 MiB | Exits when the wizard closes; measured at or under 128 MiB so a 256 MiB child stays within the 384 MiB tree ceiling (`foundry check` falls under the 128 MiB keyless `vault verify` row, A-59). The wizard's own peak is read inside the process; its tree is the wizard plus one step child plus that child's helper. Measured 2026-12-18 on Windows: wizard own 54.7 MiB, `check` 49.1 MiB, its PowerShell helper (CIM classes only) 86.6 MiB, `check` tree 135.8 MiB of 256 MiB, wizard tree 190.5 MiB of 384 MiB |
 | Mode A receiver | 96 MiB | |
 
@@ -878,7 +885,7 @@ before code is written against it.
 
 Other rules: one heavy job at a time (a lock file, not a queue service); every command has
 a wall-clock limit; no command starts a process that outlives it, except a model server
-that exits after an idle timeout and the default browser opened by `foundry wizard` (A-59).
+that exits after an idle timeout and the default browser opened by `foundry wizard` or `foundry open` (A-59, A-71).
 
 ## 10. Threat model
 
@@ -896,10 +903,10 @@ that exits after an idle timeout and the default browser opened by `foundry wiza
 | A person asks for their data to be removed | Yes, with the limits in 5.7 | Key destruction |
 | Supply-chain compromise of a dependency | Reduced | Minimal dependencies, pinned versions, hash-verified releases |
 
-Network exposure in v1 is zero listening ports except the loopback wizard, which binds
+Network exposure in v1 is zero listening ports except the loopback wizard and app page (one server), which binds
 `127.0.0.1` on a random port, exchanges a one-time token for an `HttpOnly` `SameSite=Strict`
 cookie named for its port, enforces `Host` and `Origin` on POST with no CORS, serves the page with
-`Referrer-Policy: same-origin` (everything else `no-referrer`), and serves a fixed endpoint list (A-59, A-60).
+`Referrer-Policy: same-origin` (everything else `no-referrer`), and serves a fixed endpoint list (A-59, A-60, A-71).
 
 ## 11. Relationship map and stable layout
 
