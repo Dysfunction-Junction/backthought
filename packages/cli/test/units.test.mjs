@@ -340,14 +340,15 @@ test('lock: exclusive, BUSY names the holder, stale lock of a dead process is re
 });
 
 test('import summary counts every item once (design 4a.3 step 5) and names are sliced by 4,096', () => {
-  const result = (imported, skipped, errored, errors = [], missing = []) => ({
+  const result = (imported, skipped, errored, errors = [], missing = [], deferred = 0) => ({
     partsCount: 2, parts: ['p1', 'p2'], countsBySource: {}, unrecognisedEntries: ['x'], itemErrors: errors,
-    totalItemsImported: imported, totalItemsSkipped: skipped, totalItemsErrored: errored, totalItemsDeferred: 0,
+    itemErrorCounts: errors.length ? { ITEM_TOO_LARGE: errors.length } : {},
+    totalItemsImported: imported, totalItemsSkipped: skipped, totalItemsErrored: errored, totalItemsDeferred: deferred,
     missingCollections: missing, totalBlobsWritten: 0, totalBlobsDeduplicated: 0, totalEventsWritten: 0, totalBytesStored: 0,
   });
   const tooLarge = { code: 'ITEM_TOO_LARGE' };
   // Run A: 3 imported, 2 already present, 1 error, 4 deferred. Run B: 4 imported, 5 skipped (3 from A + 2 present), 1 error.
-  const summary = summarise(result(3, 3, 1, [tooLarge], ['c']), result(4, 6, 1, [tooLarge]), 2);
+  const summary = summarise(result(3, 3, 1, [tooLarge], ['c'], 4), result(4, 6, 1, [tooLarge]), 2);
   assert.equal(summary.itemsAdded, 7);
   assert.equal(summary.itemsAlreadyPresent, 2);
   assert.equal(summary.itemsSkipped, 1);
