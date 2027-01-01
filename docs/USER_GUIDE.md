@@ -204,6 +204,37 @@ new version of that record. Search and the timeline then show the new version on
 - An import never stores the same line twice. So you cannot go back to an earlier text by importing its file again.
 - A record in a collection that you named yourself with `--collection` is separate from the same record elsewhere.
 
+### The drop folder
+
+BackThought can import files by itself from one folder. You, or another program, save `.zip` files there. It works only
+while BackThought is open and unlocked. Nothing runs when it is closed.
+
+1. Choose **Import** in the app page. Under "Drop folder", choose **Turn on**. The page then shows the path of the folder.
+   It is beside your vault and has the same name with `-drop` at the end.
+2. Save a file there: a records file, a Google Takeout export, or another export that BackThought knows by itself. For a
+   ChatGPT or Claude export, or for notes, use the form on the page.
+3. BackThought looks every 15 seconds. It waits until the file is completely saved, and until you have not searched or read
+   for 10 seconds. To start at once, choose **Look now**.
+
+- An imported file moves to the subfolder `Imported`. A file that BackThought does not know, or that is damaged, moves to
+  `Not imported`, and the page shows why. BackThought never deletes a file there, and the files are not encrypted. Delete
+  them yourself when you do not need them any more.
+- Everything in the folder is saved as your own data.
+- If your export has more than one part, use the form for it. The parts stay where they are.
+- If something else goes wrong, for example a full disk, the file stays and BackThought pauses. It goes on when you unlock
+  it the next time or choose **Look now**. **Stop import** pauses it too.
+- The folder can hold at most 1,000 files and folders at its top level. With more, BackThought imports nothing from it.
+- **Turn off** stops the imports. The folder and its files stay.
+
+#### For programs that save files there
+
+- Write the file under a name with another ending, such as `export.zip.part`. Rename it to `.zip` when it is complete.
+- Write the files in the order in which they were made. BackThought imports the file with the oldest time first, then by
+  name. Keep the time of a file when you copy it.
+- Do not end a name in `-1.zip` or `-001.zip`: BackThought takes that for the first part of a larger export. A date, as in
+  `export-20270101.zip`, is fine.
+- The same `id` in a later file is a new version of that record (see [the records file](#the-records-file)).
+
 ## 3. Search
 
 ### In your browser

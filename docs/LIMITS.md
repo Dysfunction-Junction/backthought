@@ -126,6 +126,15 @@ the same time as UTC, so they can be off by some hours, and near midnight by one
 - **Pictures, videos and other files** of a Facebook, ChatGPT or Claude export or a notes folder are not imported.
 - **A zip file that is packed more than 100 to 1** is refused, as protection against files that are
   made to fill a disk. If your own file has so much repeated text, pack it without compression.
+- **Files in the drop folder are not encrypted**, before and after the import. BackThought never deletes them, and erasing
+  an item in the vault does not touch them.
+- **Every program that runs as you can add records through the drop folder** while it is on. It cannot read your vault that
+  way. But a record with the same id as one of yours becomes its newest version, and search then hides yours. The vault
+  keeps both. Turn the folder on only if you trust the programs on your computer.
+- **The path of a file is visible to other programs of yours while it is imported**, because it is an argument of the
+  process. Your passphrase is not.
+- **A file time decides the order in the drop folder.** A program that copies an older file and gives it a new time puts older
+  texts in front.
 
 ## 7. The switch "Hide sensitive records"
 
