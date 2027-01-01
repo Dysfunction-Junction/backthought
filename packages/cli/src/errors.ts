@@ -255,7 +255,7 @@ function mapDatabaseError(error: unknown): MappedError | undefined {
   switch (sqliteResult(error)) {
     case 'CORRUPT': case 'NOTADB':
       if (typeof lockFile === 'string') {
-        return { code: 'FILE', message: `the lock file \`${lockFile}\` of the vault is damaged; it holds no data: delete it and try again`, exit: 2 };
+        return { code: 'FILE', message: `the lock file \`${lockFile}\` of the vault or of its second copy is damaged; it holds no data: delete it and try again`, exit: 2 };
       }
       return { code: 'INDEX_DAMAGED', message: 'the search index is damaged; rename the folder `index` in the '
         + 'BackThought folder, then run `backthought index rebuild`', exit: 2 };

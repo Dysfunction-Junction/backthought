@@ -439,7 +439,8 @@ second-copy drive so old keys are replaced there too.
   your OS/architecture matches the bundle (Windows x64 or Linux x86_64 with
   glibc 2.35+).
 - **The search index is damaged (`[INDEX_DAMAGED]`):** Close BackThought. Rename the folder `index` in the BackThought
-  folder, for example to `index-old`. Then run `backthought index rebuild`. It makes a new index from your vault.
+  folder, for example to `index-old`. Then run `backthought index rebuild`. It makes a new index from your
+  vault. When search works again, delete `index-old`: it is an old copy, and a later erasure does not reach it.
 - **Vault busy (`[BUSY]`):** Only one heavy BackThought command runs on a vault at
   a time. Wait for the active command or wizard step to finish.
 - **Rollback or tamper warning on a second copy:** Stop immediately. Do not

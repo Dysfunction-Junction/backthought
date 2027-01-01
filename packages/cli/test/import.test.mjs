@@ -326,7 +326,7 @@ test('a damaged index or lock file is not blamed on the import, and the named re
   const lock = join(home, 'vault', '.writer.lock.sqlite');
   damage(lock);
   const failed = await run(['import', folder]);
-  assert.match(failed.stderr, /the lock file `\.writer\.lock\.sqlite` of the vault is damaged; it holds no data: delete it and try again[^\n]* \[FILE\]\n$/u);
+  assert.match(failed.stderr, /the lock file `\.writer\.lock\.sqlite` of the vault or of its second copy is damaged; it holds no data: delete it and try again[^\n]* \[FILE\]\n$/u);
   rmSync(lock);
   assert.equal((await run(['import', folder])).code, 0);
 });
