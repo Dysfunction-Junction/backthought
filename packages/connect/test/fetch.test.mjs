@@ -279,3 +279,21 @@ test('a file that cannot be written stops the whole run, and a finished file is 
   zip.abort();
   assert.equal(readFileSync(join(me.folder, 'same.zip'), 'utf8'), 'finished');
 });
+
+test('a calendar that is hidden in the list is read too, and an id that is no part of an address is only counted', async t => {
+  const { google, me } = await filled(t);
+  google.calendar('tucked-away', { hidden: true });
+  google.event('tucked-away', 'h1');
+  for (const id of ['..', 'a/b', 'a\\b', '\ud800']) google.calendar(id);
+  const { calendar } = ok(await me.fetchOnce()).sources;
+  assert.deepEqual([calendar.counts.written, calendar.counts.calendars, calendar.counts.calendarsRefused], [5, 3, 4]);
+});
+
+test('one mail that Google always refuses does not hold back the older ones', async t => {
+  for (const status of [400, 403]) {
+    const { google, me } = await filled(t);
+    google.fault(/messages\/a1$/u, { status }, Infinity);
+    const { mail } = ok(await me.fetchOnce()).sources;
+    assert.deepEqual([mail.counts.written, mail.position.pending, mail.position.later], [2, [], { a1: 1 }]);
+  }
+});

@@ -11,17 +11,23 @@ import type { Progress, Run } from './source.ts';
 
 /** Calendars that Google fills: public holidays, and the birthdays from the contacts. */
 const MADE_BY_GOOGLE = /#(?:holiday|contacts)@group\.v\.calendar\.google\.com$/u;
+/** An id that cannot be one part of an address. Google has none, and one must not stop the other calendars. */
+const NO_ADDRESS = /^\.{1,2}$|[/\\]|\p{Surrogate}/u;
 const READABLE: readonly unknown[] = ['owner', 'writer', 'reader']; // the others show only when somebody is busy
 
 export async function readCalendars({ session, zip, base }: Run, progress: Progress): Promise<void> {
   const { counts } = progress;
   const saved = objectOf(at(progress.position, 'tokens'));
   const calendars = new Map<string, { id: string; name: string }>();
-  for await (const list of pagesOf(token => session.getObject({ service: 'calendar', path: '/calendar/v3/users/me/calendarList', query: [['maxResults', '250'], ...page(token)] }))) {
+  for await (const list of pagesOf(token => session.getObject({ service: 'calendar', path: '/calendar/v3/users/me/calendarList', query: [['maxResults', '250'], ['showHidden', 'true'], ...page(token)] }))) {
     for (const value of listOf(at(list, 'items'))) {
       const calendar = objectOf(value);
       const id = textOf(at(calendar, 'id'), 1_024);
       if (id === undefined || !READABLE.includes(at(calendar, 'accessRole')) || MADE_BY_GOOGLE.test(id)) continue;
+      if (NO_ADDRESS.test(id)) {
+        counts.calendarsRefused!++;
+        continue;
+      }
       calendars.set(shortHash('calendar', id), { id, name: textOf(at(calendar, 'summaryOverride'), 1_000) ?? textOf(at(calendar, 'summary'), 1_000) ?? '' });
     }
   }

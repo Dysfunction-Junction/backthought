@@ -160,7 +160,7 @@ export class FakeGoogle {
     const tooOld = since !== undefined && since < this.oldestMarker;
     const changed = all => [...all.values()].filter(one => since === undefined || one.seq > since).map(one => one.value);
 
-    if (path === '/www.googleapis.com/calendar/v3/users/me/calendarList') return page([...this.calendars.values()].map(one => one.entry), 'items', { nextSyncToken: 'unused' });
+    if (path === '/www.googleapis.com/calendar/v3/users/me/calendarList') return page([...this.calendars.values()].map(one => one.entry).filter(entry => !entry.hidden || query.get('showHidden') === 'true'), 'items', { nextSyncToken: 'unused' });
     const events = /^\/www\.googleapis\.com\/calendar\/v3\/calendars\/(.+)\/events$/u.exec(path);
     if (events) {
       const calendar = this.calendars.get(events[1]);

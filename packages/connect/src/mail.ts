@@ -6,6 +6,7 @@
  */
 import { Buffer } from 'node:buffer';
 import { ConnectError } from './errors.ts';
+import { StatusError } from './network.ts';
 import { isStatus } from './session.ts';
 import { LineFile } from './zip-writer.ts';
 import { at, listOf, objectOf, parseObject, stableJson, textOf } from './values.ts';
@@ -257,7 +258,8 @@ export async function readMail({ session, zip, base, now }: Run, progress: Progr
           inARow = 0;
         } catch (error) {
           // A mail that always fails must not stop all the others. Three in a row are no longer the fault of one mail.
-          if (!(error instanceof ConnectError && (error.code === 'UNAVAILABLE' || error.code === 'BAD_ANSWER')) || ++inARow === FAILURES_IN_A_ROW) throw error;
+          const ofThisMail = error instanceof StatusError || (error instanceof ConnectError && (error.code === 'UNAVAILABLE' || error.code === 'BAD_ANSWER'));
+          if (!ofThisMail || ++inARow === FAILURES_IN_A_ROW) throw error;
           const runs = (position.later[id] ?? 0) + 1;
           if (runs >= MAX_FAILED_RUNS) {
             delete position.later[id];

@@ -60,6 +60,11 @@ test('fetch and import: a first run, a run without changes, a changed event, a n
 
   me.kept.positions = {};
   assert.deepEqual(await addAll(), [0, 6], 'everything comes again, and nothing is stored twice');
+
+  google.person('c1', { names: [{ displayName: 'Corrie Dale' }], nicknames: [{ value: 'hollinside' }] });
+  google.mail('m1', { subject: 'dunmarrow plans', text: 'inverlay' }); // Gmail does not change a mail; if it did, one is shown
+  assert.deepEqual(await addAll(), [2, 0]);
+  for (const word of ['Corrie', 'hollinside', 'dunmarrow', 'inverlay']) assert.equal((await vault.hits(word)).length, 1, word);
   assert.equal((await vault.hits('aldervane')).length, 1);
 });
 
