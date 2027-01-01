@@ -40,6 +40,7 @@ declare module 'node:fs' {
     readonly uid: bigint;
     readonly mode: bigint;
     readonly size: bigint;
+    readonly mtimeNs: bigint;
     isFile(): boolean;
     isDirectory(): boolean;
     isSymbolicLink(): boolean;
@@ -77,6 +78,7 @@ declare module 'node:fs' {
   export interface Dirent {
     readonly name: string;
     isFile(): boolean;
+    isDirectory(): boolean;
   }
   export interface Dir {
     readSync(): Dirent | null;
@@ -213,4 +215,5 @@ declare function setTimeout(callback: () => void, ms: number): TimerHandle;
 declare function setInterval(callback: () => void, ms: number): TimerHandle;
 declare function clearTimeout(handle: TimerHandle | undefined): void;
 declare function clearInterval(handle: TimerHandle | undefined): void;
+declare const performance: { now(): number };
 declare function setImmediate(callback: () => void): unknown;

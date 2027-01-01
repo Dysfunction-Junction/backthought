@@ -111,7 +111,7 @@ export function readInput(request: ReadRequest): string | undefined {
 }
 
 /** No control characters (except line breaks and tabs) and no direction overrides, which can disguise text. */
-function clean(value: unknown): string {
+export function clean(value: unknown): string {
   return typeof value !== 'string' ? ''
     : value.replace(/\r\n?/gu, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '');
 }
@@ -237,6 +237,9 @@ function listedAll(command: ReadCommand, values: unknown) {
   return items;
 }
 
+/** The `[CODE]` at the end of the command's one error line, or undefined. */
+export const errorCode = (line: string | undefined): string | undefined => /\[([A-Z0-9_]+)\]\s*$/u.exec(line ?? '')?.[1];
+
 const SENTENCES: Readonly<Record<string, string>> = {
   NOT_FOUND: 'This item is not in your vault any more. Search again to refresh the list.',
   BUSY: 'Another BackThought command is using your vault. Wait for it to finish, then try again.',
@@ -256,7 +259,7 @@ export const LOCKED: ReadAnswer = {
 
 /** What the page gets for one finished child. `code: 'locked'` means the held passphrase does not open the vault. */
 export function readAnswer(request: ReadRequest, result: ChildResult): ReadAnswer {
-  const code = result.code === 0 ? undefined : /\[([A-Z0-9_]+)\]\s*$/u.exec(result.errorLine ?? '')?.[1] ?? 'UNKNOWN';
+  const code = result.code === 0 ? undefined : errorCode(result.errorLine) ?? 'UNKNOWN';
   if (code === 'AUTH') return LOCKED;
   const json = typeof result.json === 'object' && result.json !== null ? result.json as Record<string, unknown> : {};
   if (code === undefined && request.command === 'show') {

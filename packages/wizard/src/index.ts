@@ -14,6 +14,8 @@ export {
 } from './copy-text.ts';
 export { readAnswer, readArguments, readInput, readRequest } from './read-side.ts';
 export type { ReadCommand, ReadRequest, ReadSource } from './read-side.ts';
+export { BAD_FILE_CODES, DropFolder, MACHINE_CODES, partOf } from './drop-folder.ts';
+export type { DropHost, DropResult, DropState } from './drop-folder.ts';
 export { PassphraseHolder, DEFAULT_IDLE_WIPE_MS } from './passphrase.ts';
 export { openBrowser, openerCommand } from './open.ts';
 export { detectCloudSync, cloudSyncWarningText } from './cloud-sync.ts';
@@ -24,7 +26,7 @@ export {
 } from './pointer.ts';
 export type { PointerInspection } from './pointer.ts';
 export {
-  cleanWizardTempFiles, deriveWizardState, readSettings, readWizardProgress, SETTINGS_FILE, WIZARD_STATE_FILE,
-  WIZARD_TEMP_PATTERN, writeSettings, writeWizardProgress,
+  cleanWizardTempFiles, deriveWizardState, DROP_FOLDER_FILE, readDropFolderOn, readSettings, readWizardProgress, SETTINGS_FILE,
+  WIZARD_STATE_FILE, WIZARD_TEMP_PATTERN, writeDropFolderOn, writeSettings, writeWizardProgress,
 } from './state.ts';
 export type { DerivedWizardState, FoundrySettings, HardwareTier, WizardProgress } from './state.ts';
