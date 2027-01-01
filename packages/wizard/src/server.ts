@@ -359,7 +359,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
    * A-79: the setup page `from` goes to the app page, so its close does not lock. One app page can claim this, within
    * `handoverMs`. Every lock, idle wipe and close of another page ends it.
    */
-  let handover: { from: string; left: boolean; claimed: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
+  let handover: { from: string; left: boolean; claimed: boolean; arrived: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
   const endHandover = () => {
     clearTimeout(handover?.timer);
     handover = undefined;
@@ -1162,7 +1162,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         handover = undefined;
         if (unused) passphrase.wipe(); // the setup page is gone and no app page came
       }, handoverMs).unref();
-      handover = { from, left: false, claimed: false, timer };
+      handover = { from, left: false, claimed: false, arrived: false, timer };
     }
     sendJson(response, 200, { ok });
   };
@@ -1191,6 +1191,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       const profiles = result.code === 0 ? projectMaskedProfiles(result.json) : undefined;
       if (profiles === undefined || response.destroyed) return giveUp();
       if (!stillWanted(lockedAt, response)) return;
+      if (handover !== undefined) handover.arrived = true;
       sendJson(response, 200, { ok: true, profiles, state: buildPublicState() });
       setImmediate(unlockedForDrop);
     } finally {
@@ -1889,8 +1890,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     const lockedAt = lockCount;
     void dropFolderOf(home).run(() => !closing && lockCount === lockedAt && activeHome === home && passphrase.has() && livePageSeen()
       && !keyedRunning && !verifyRunning && !isImportActive() && activeRead === undefined && waitingReads.size === 0
-      // An import would end the way from the setup to the app page (A-79).
-      && handover === undefined
+      // Before the app page is in, an import would end its way from the setup (A-79).
+      && (handover === undefined || handover.arrived)
       && performance.now() - lastRead >= dropQuietMs && setupFinished(deriveWizardState(home)));
   };
 

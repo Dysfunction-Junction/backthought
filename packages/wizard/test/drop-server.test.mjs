@@ -83,8 +83,8 @@ async function open(t, { held = false, locked = false, on = true, saved = false,
   const first = await http(port, 'GET', `/?token=${new URL(server.url).searchParams.get('token')}`, { Host: host });
   const headers = { Host: host, Origin: `http://${host}`, Cookie: first.headers['set-cookie'][0].split(';')[0], 'Content-Type': 'application/json' };
   const page = randomBytes(16).toString('hex');
-  const post = async (path, payload = {}, more = {}) => {
-    const answer = await http(port, 'POST', path, { ...headers, ...more }, JSON.stringify({ ...payload, pageId: page }));
+  const post = async (path, payload = {}, pageId = page) => {
+    const answer = await http(port, 'POST', path, headers, JSON.stringify({ ...payload, pageId }));
     return { status: answer.status, json: JSON.parse(answer.body) };
   };
   const unlock = () => server.passphrase.set(Buffer.from(SECRET));
@@ -350,6 +350,20 @@ it('nothing is imported while the setup hands over to the app page, or while the
   assert.match((await halfway.drop()).problem, /when the setup is finished/u);
   writeWizardProgress(halfway.home, 6, true);
   await gone(halfway, 'a.zip');
+});
+
+it('the way from the setup to the app page: imports begin right after the app page is in, or when the handover ran out', async t => {
+  for (const how of ['the setup page closes first', 'the setup page stays open', 'nobody comes']) {
+    const h = await open(t, { handoverMs: how === 'nobody comes' ? 500 : 60_000 });
+    assert.equal((await h.post('/api/open-app')).json.ok, true);
+    await put(h.folder, 'a.zip', [record('a', 'Lantern')]);
+    if (how === 'the setup page closes first') await h.close();
+    const app = randomBytes(16).toString('hex');
+    if (how !== 'nobody comes') assert.equal((await h.post('/api/arrive', {}, app)).json.ok, true, how);
+    await gone(h, 'a.zip');
+    if (how === 'the setup page stays open') await h.close(); // it goes now, and does not lock the app page
+    assert.equal(h.server.passphrase.has(), true, how);
+  }
 });
 
 it('another vault does not take the files, and knows nothing of them', async t => {
