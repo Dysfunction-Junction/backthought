@@ -102,3 +102,32 @@ it('a calendar preview has no event times, also when a cut left a part of one', 
   assert.equal(calendar(`Event: Dentist Start: ${stamp} ...`), 'Event: Dentist ...');
   assert.equal(calendar('Event: Weekend 2026 plans'), 'Event: Weekend 2026 plans');
 });
+
+it('A-72: one filter can stand for several sources, and the newer types show their own title, day and text', () => {
+  assert.deepEqual(readArguments(readRequest('timeline', { source: 'contacts' })).filter(arg => arg.startsWith('--source')),
+    ['--source=google-takeout/contacts', '--source=records/contacts']);
+  for (const [name, source] of [['messages', 'records/messages'], ['chats', 'chatgpt/chats'], ['chats', 'claude/chats'], ['calls', 'records/calls'], ['notes', 'records/notes'], ['browsing', 'records/browsing'],
+    ['contacts', 'records/contacts'], ['documents', 'records/documents'], ['other', 'records/other'], ['other', 'something/new']]) {
+    const day = { source, title: 'Tiles', itemDate: '2024-03-10T12:00:00.000Z', wholeDay: true };
+    const listed = readAnswer(search, done({ results: [item({ ...day, snippet: 'Title: Tiles Date: 2024-03-10 Sage green wins.' })] })).body.items[0];
+    const undated = { source, title: 'Tiles', itemDate: null, snippet: 'Title: Tiles Date: 2024-03-10 is in the text.' };
+    assert.equal(readAnswer(search, done({ results: [item(undated)] })).body.items[0].snippet, 'Date: 2024-03-10 is in the text.');
+    assert.deepEqual([listed.source, listed.title, listed.wholeDay, listed.snippet], [name, 'Tiles', true, 'Sage green wins.'], source);
+    assert.equal('label' in listed, false);
+    const shown = readAnswer({ command: 'show', itemId: 'x' }, done(item({ ...day, text: 'Title: Tiles\nDate: 2024-03-10\nPeople: Nora\n\nSage green wins.' }))).body.item;
+    assert.equal(shown.text, 'People: Nora\n\nSage green wins.', source);
+    assert.equal('label' in shown, false);
+  }
+  const body = readAnswer({ command: 'show', itemId: 'x' }, done(item({ source: 'records/notes', itemDate: null, text: 'Title: Tiles\n\nDate: 2024-03-10\nstays' }))).body.item;
+  assert.equal(body.text.trim(), 'Date: 2024-03-10\nstays', 'a date line in the body is the text of the person');
+});
+
+it('A-76: sensitive records are left out unless the page asks for them', () => {
+  for (const [command, payload] of [['search', { query: 'x' }], ['timeline', {}]]) {
+    assert.ok(readArguments(readRequest(command, payload)).includes('--hide-sensitive'));
+    assert.ok(readArguments(readRequest(command, { ...payload, sensitive: 'yes' })).includes('--hide-sensitive'));
+    assert.ok(!readArguments(readRequest(command, { ...payload, sensitive: true })).includes('--hide-sensitive'));
+    const answer = json => readAnswer(readRequest(command, payload), { code: 0, json: { results: [], items: [], next: null, ...json } }).body.hidden;
+    assert.deepEqual([answer({ hidden: true }), answer({ hidden: 'true' }), answer({})], [true, false, false]);
+  }
+});

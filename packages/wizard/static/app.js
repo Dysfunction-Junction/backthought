@@ -32,6 +32,8 @@ let polling = null;
 let pollAgain = false;
 let pollRun = 0;
 let starting = false;
+/** The source table (A-73), as the server gives it. */
+let importSources = [];
 /** Views whose list a new search or filter changed: the open item closes if the list does not hold it. */
 const changed = new Set();
 
@@ -40,12 +42,19 @@ const reader = createReader($('reader'), { onBack: leaveReader });
 const box = createSearchBox({ onSearch: () => { void search(); } });
 const dates = createDateRange({ onChange: searchAgain });
 const order = createOrder(searchAgain);
-const sources = createSourceFilter(() => {
+const sources = createSourceFilter(newLists);
+
+/** Another filter: both lists start again. */
+function newLists() {
   timeline = newTimeline();
   changed.add('timeline');
   if (view === 'timeline') void loadTimeline();
   searchAgain();
-});
+}
+
+/** A-76: on after every unlock. It is about what other people can see on the screen, and protects nothing. */
+const hidesSensitive = () => $('hide-sensitive').getAttribute('aria-checked') === 'true';
+const hideSensitive = on => $('hide-sensitive').setAttribute('aria-checked', String(on));
 
 function newTimeline() {
   return { items: [], next: null, loaded: false, ready: false, undated: [], undatedNext: null, undatedLoaded: false, loading: null };
@@ -65,12 +74,14 @@ function clearContent() {
   timeline = newTimeline();
   for (const id of ['search-status', 'search-results', 'timeline-status', 'timeline-days', 'undated-items', 'reader', 'import-profile',
     'import-state', 'import-note', 'import-summary']) $(id).replaceChildren();
-  for (const id of ['undated', 'timeline-more', 'import-result']) $(id).hidden = true;
+  for (const id of ['undated', 'timeline-more', 'import-result', 'search-hidden', 'timeline-hidden']) $(id).hidden = true;
   $('shell').classList.remove('reading');
   $('import-form').reset();
+  showSource();
   box.clear();
   dates.clear();
   sources.set('');
+  hideSensitive(true);
   order.set('match');
   stopPolling();
   starting = false;
@@ -92,6 +103,7 @@ function showGate(reason) {
   $('gate-text').textContent = GATE_TEXT[reason] ?? 'Enter your passphrase to open it.';
   $('gate-import').hidden = true;
   $('passphrase').value = '';
+  closeOther();
   $('unlock').disabled = false;
   $('unlock').textContent = 'Unlock';
   $('passphrase').focus();
@@ -101,7 +113,7 @@ function showGate(reason) {
 function showStopped() {
   $('gate-title').textContent = 'BackThought has stopped';
   $('gate-text').textContent = 'You can close this tab. To go on, open BackThought again.';
-  $('unlock-form').hidden = true;
+  $('unlock-form').hidden = $('other-vault').hidden = true;
   $('gate-import').hidden = true;
 }
 
@@ -138,15 +150,93 @@ async function unlock(event) {
     input.focus();
     return;
   }
+  openShell(result);
+}
+
+/** From the setup (A-79). Without a handover the lock screen stays as it is. */
+async function arrive() {
+  const button = $('unlock');
+  const text = $('gate-text').textContent;
+  button.disabled = true;
+  // `showGate` enables the button: after a lock its own text stays.
+  const slow = setTimeout(() => { if (button.disabled) $('gate-text').textContent = 'Opening your vault...'; }, 300);
+  const result = await session.arrive();
+  clearTimeout(slow);
+  if (result.ignore) return; // a lock came first, and the lock screen is up to date
+  button.disabled = false;
+  $('gate-text').textContent = text;
+  if (!result.ok) return;
+  $('passphrase').value = '';
+  openShell(result);
+}
+
+function openShell(result) {
   const names = { me: 'Mine', partner: "My partner's", child: "My child's", other: "Another person's" };
   const people = ['me', ...(result.profiles ?? []).filter(p => p.profile !== 'me' && p.consentRecorded).map(p => p.profile)];
   $('import-profile').replaceChildren(...people.map(name => new Option(names[name] ?? name, name)));
+  importSources = result.state?.importSources ?? [];
+  $('import-source').replaceChildren($('import-source').options[0], ...importSources.map(source => new Option(source.label, source.id)));
+  showSource();
   $('gate').hidden = true;
   $('shell').hidden = false;
   reader.empty();
   renderResults();
   show('search');
   box.focus();
+}
+
+/** Grows with each start, change and close of the panel: an answer from before is about another vault. */
+let otherRun = 0;
+const otherButtons = () => ['other-open', 'other-new', 'unlock'].map($);
+
+/** Forget what was typed for another vault. */
+function closeOther() {
+  otherRun++;
+  for (const button of otherButtons()) button.disabled = false;
+  $('other-vault').open = false;
+  $('other-form').reset();
+  $('other-cloud').hidden = true;
+  for (const id of ['other-current', 'other-error']) $(id).textContent = '';
+}
+
+async function openOther() {
+  if (!$('other-vault').open) return;
+  const run = ++otherRun;
+  const state = await session.vaultFolder();
+  if (!state.ok || run !== otherRun) return;
+  for (const id of ['other-path', 'other-open', 'other-new']) $(id).disabled = state.explicitOverride;
+  $('other-current').textContent = state.explicitOverride
+    ? 'BackThought was started for one folder only. To use another vault, close it and open it the usual way.'
+    : `Your vault now: ${state.home}. It stays as it is, and you can come back to it here.`;
+}
+
+async function useOther(event) {
+  event.preventDefault();
+  const mode = event.submitter?.value === 'new' ? 'new' : 'open';
+  otherRun++;
+  const buttons = otherButtons();
+  for (const button of buttons) button.disabled = true;
+  $('other-error').textContent = '';
+  const result = await session.useVault({ mode, path: $('other-path').value, acknowledgeCloudSync: $('other-cloud-ok').checked });
+  if (result.ignore) {
+    closeOther(); // another tab changed the vault meanwhile
+    return;
+  }
+  for (const button of buttons) button.disabled = false;
+  if (!result.ok) {
+    if (result.needsCloudAck) $('other-cloud').hidden = false;
+    $('other-error').textContent = result.error;
+    return;
+  }
+  if (result.setup) {
+    location.assign('/setup'); // a new vault, or one whose recovery key was never confirmed
+    return;
+  }
+  closeOther();
+  $('gate-error').textContent = '';
+  $('gate-text').textContent = `Enter the passphrase of the vault in ${result.home}.`;
+  $('passphrase').value = '';
+  $('passphrase').focus();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -163,7 +253,7 @@ function show(next) {
   $('timeline-view').hidden = next !== 'timeline';
   $('reader').hidden = next === 'import';
   $('import-view').hidden = next !== 'import';
-  $('sources').hidden = next === 'import';
+  $('sources').hidden = $('hide-sensitive').hidden = next === 'import';
   $('shell').classList.remove('reading');
   if (next === 'timeline' && !timeline.loaded) void loadTimeline();
   if (next === 'import') void pollImport();
@@ -175,7 +265,12 @@ function closeReaderIfGone() {
   const holds = view === 'search' ? found?.items || !found ? listHolds(found?.items ?? []) : null
     : view === 'timeline' && timeline.ready ? timelineHolds() : null;
   if (holds === null || !changed.delete(view) || openId === null || holds) return;
+  closeReader();
+}
+
+function closeReader() {
   forgetOpen();
+  markOpen();
   reader.empty();
   if ($('shell').classList.contains('reading')) {
     listScroll = 0; // another list
@@ -263,7 +358,7 @@ function backToEntry() {
 // Search
 // ---------------------------------------------------------------------------------------------------------------------
 
-const only = () => (sources.value() ? { source: sources.value() } : {});
+const only = () => ({ ...(sources.value() ? { source: sources.value() } : {}), ...(hidesSensitive() ? {} : { sensitive: true }) });
 
 /** The same words with another source or other dates. */
 function searchAgain() {
@@ -273,6 +368,7 @@ function searchAgain() {
 async function search(query = box.words()) {
   const run = ++searchRun;
   changed.add('search');
+  $('search-hidden').hidden = true;
   if (!query) {
     found = null;
     renderResults();
@@ -295,6 +391,7 @@ async function search(query = box.words()) {
     return;
   }
   found = { query, items: result.items, more: result.more };
+  $('search-hidden').hidden = !result.hidden;
   renderResults();
   closeReaderIfGone();
 }
@@ -342,7 +439,7 @@ async function loadTimeline(undated = false) {
   state.loaded = true;
   $('timeline-status').textContent = '';
   if (first) {
-    $('undated').hidden = $('timeline-more').hidden = true;
+    $('undated').hidden = $('timeline-more').hidden = $('timeline-hidden').hidden = true;
     $('undated-items').replaceChildren();
     $('timeline-days').replaceChildren(createBusy('Loading...'));
   }
@@ -359,6 +456,7 @@ async function loadTimeline(undated = false) {
     } else if (!result.ignore) $('timeline-status').textContent = text;
     return;
   }
+  $('timeline-hidden').hidden = !result.hidden;
   if (undated) {
     state.undatedLoaded = true;
     state.undatedNext = result.next;
@@ -415,6 +513,15 @@ function importMessage(title, note = '') {
   $('import-note').textContent = note;
 }
 
+/** The steps and the files of the chosen source. */
+function showSource() {
+  const source = importSources.find(each => each.id === $('import-source').value);
+  $('import-choose').hidden = source !== undefined;
+  $('import-steps').replaceChildren(...(source?.steps ?? []).map(step => Object.assign(document.createElement('li'), { textContent: step })));
+  $('import-files').hidden = source === undefined;
+  $('import-files').textContent = source ? `BackThought reads: ${source.files}.` : '';
+}
+
 async function startImport(event) {
   event.preventDefault();
   stopPolling(); // an answer about an older import must not replace this one
@@ -422,7 +529,7 @@ async function startImport(event) {
   $('import-start').disabled = true;
   $('import-summary').hidden = $('import-see').hidden = true;
   importMessage('Starting...');
-  const result = await session.startImport({ path: $('import-path').value, profile: $('import-profile').value });
+  const result = await session.startImport({ source: $('import-source').value, path: $('import-path').value, profile: $('import-profile').value });
   if (result.ignore) return;
   starting = false;
   if (!result.ok) {
@@ -463,11 +570,16 @@ function pollImport() {
       const result = await session.importStatus();
       if (run !== pollRun) return;
       if (result.ok) showImport(result.job);
+      else keepAsking(); // no answer this time, also not to the first question: the import may well be running
     } while (pollAgain && run === pollRun);
     if (run === pollRun) polling = null;
   };
   polling = ask();
   return polling;
+}
+
+function keepAsking() {
+  importTimer ??= setInterval(() => { if (!polling) void pollImport(); }, IMPORT_POLL_MS);
 }
 
 function showImport(job) {
@@ -484,7 +596,7 @@ function showImport(job) {
   importJob = job.jobId;
   if (active) {
     importMessage(IMPORT_STATE[job.state], `${elapsed(job.elapsedMs)} so far. Search and Timeline work again when it is finished. ${importWarnings}`.trim());
-    importTimer ??= setInterval(() => { if (!polling) void pollImport(); }, IMPORT_POLL_MS);
+    keepAsking();
     return;
   }
   clearInterval(importTimer);
@@ -494,8 +606,12 @@ function showImport(job) {
       : plainError(job.error, 'Try again.'));
     return;
   }
-  importMessage(IMPORT_STATE.succeeded, job.staleCopyWarning ? 'Your second copy does not hold these items yet. Bring it up to date soon.' : '');
-  const rows = [['Added', job.summary?.itemsAdded], ['Already in your vault', job.summary?.itemsAlreadyPresent], ['Skipped', job.summary?.itemsSkipped]];
+  const { itemsAdded: added, itemsAlreadyPresent: present, itemsSkipped: skipped, itemsRefusedRedacted: refused, skippedByReason: reasons } = job.summary ?? {};
+  const nothing = [added, present, skipped, refused].every(value => value === 0);
+  importMessage(IMPORT_STATE.succeeded, reasons?.ENTRY_OTHER_KIND ? 'Some of this file comes from another app. Choose the app that made the file, and import it again.'
+    : nothing ? 'Nothing in this file could be imported. Check that you chose where it comes from, and that it is the right file.'
+    : job.staleCopyWarning ? 'Your second copy does not hold these items yet. Bring it up to date soon.' : '');
+  const rows = [['Added', added], ['Already in your vault', present], ['Could not be read', skipped], ['Refused, because you erased them before', refused || undefined]];
   $('import-summary').replaceChildren(...rows.filter(([, value]) => Number.isFinite(value)).map(([name, value]) => {
     const row = document.createElement('div');
     const term = document.createElement('dt');
@@ -505,7 +621,8 @@ function showImport(job) {
     row.append(term, number);
     return row;
   }));
-  $('import-summary').hidden = $('import-see').hidden = false;
+  $('import-summary').hidden = false;
+  $('import-see').hidden = nothing;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -527,6 +644,15 @@ $('gate-import-stop').addEventListener('click', () => { void session.stopImport(
 for (const button of document.querySelectorAll('[data-go]')) button.addEventListener('click', () => show(button.dataset.go));
 $('timeline-more').addEventListener('click', () => { void loadTimeline(); });
 $('undated-more').addEventListener('click', () => { void loadTimeline(true); });
+$('other-vault').addEventListener('toggle', () => { void openOther(); });
+$('other-form').addEventListener('submit', event => { void useOther(event); });
+$('import-source').addEventListener('change', showSource);
+$('hide-sensitive').addEventListener('click', () => {
+  hideSensitive(!hidesSensitive());
+  // Nothing in the page says whether the open item is sensitive, so it closes at once, also when the lists fail to load.
+  if (hidesSensitive()) closeReader();
+  newLists();
+});
 $('import-form').addEventListener('submit', event => { void startImport(event); });
 $('import-cancel').addEventListener('click', () => { void session.cancelImport(importJob).then(result => { if (!result.ignore) void pollImport(); }); });
 $('import-see').addEventListener('click', () => show('timeline'));
@@ -536,3 +662,4 @@ history.scrollRestoration = 'manual'; // `showList` puts the list back where it 
 
 void session.status();
 $('passphrase').focus();
+void arrive();

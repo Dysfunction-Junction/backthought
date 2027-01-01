@@ -59,6 +59,9 @@ jobs:
       - name: Limits doc verbatim sync check
         if: ${{ !cancelled() }}
         run: npm run check:limits-sync
+      - name: Release text of this version
+        if: ${{ !cancelled() }}
+        run: npm run check:release-notes
       - name: No bare node child spawns
         if: ${{ !cancelled() }}
         run: npm run check:no-bare-node

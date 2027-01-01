@@ -1103,13 +1103,13 @@ export function copyRegisterStatus(
   let banner: string | undefined;
   if (copies.length === 0) {
     banner = register.needs_replay
-      ? 'No second copy is recorded on this device. If one was set up, `foundry vault seal <folder>` rebuilds the record '
-        + 'from the vault; otherwise run `foundry vault copy init <folder>` on an offline drive.'
-      : 'No second copy is set up. Run `foundry vault copy init <folder>` on an offline drive.';
+      ? 'No second copy is recorded on this device. If one was set up, `backthought vault seal <folder>` rebuilds the record '
+        + 'from the vault; otherwise run `backthought vault copy init <folder>` on an offline drive.'
+      : 'No second copy is set up. Run `backthought vault copy init <folder>` on an offline drive.';
   } else if (overdue.length > 0) {
     const days = Math.max(...overdue.map(copy => copy.daysUnsealed));
     banner = `SECOND COPY OVERDUE: ${overdue.length === 1 ? `copy "${overdue[0]!.label}" was` : `${overdue.length} copies were`} `
-      + `last sealed ${days} day(s) ago (limit ${OVERDUE_DAYS}). Connect the drive and run \`foundry vault seal <folder>\`.`;
+      + `last sealed ${days} day(s) ago (limit ${OVERDUE_DAYS}). Connect the drive and run \`backthought vault seal <folder>\`.`;
   }
   return {
     cadence: register.cadence, copies, due: copies.length === 0 || copies.some(copy => copy.due), overdue: overdue.length > 0,

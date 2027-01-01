@@ -91,7 +91,7 @@ function isSafeLocalCanonicalPath(candidate: string, platform: string): boolean 
  * symlink-following call. Rejects symlinks/reparse points so a local link to a UNC share cannot
  * initiate Windows SMB/NTLM network traffic or bypass local-path / extension validation.
  */
-function inspectNoSymlinkPath(normalized: string, platform: string): { ok: true; st: Stats } | { ok: false; reason: 'not_found' | 'symlink' } {
+export function inspectNoSymlinkPath(normalized: string, platform: string): { ok: true; st: Stats } | { ok: false; reason: 'not_found' | 'symlink' } {
   const pathMod = platform === 'win32' ? win32 : posix;
   const sep = platform === 'win32' ? '\\' : '/';
   const parsed = pathMod.parse(normalized);
@@ -115,7 +115,7 @@ function inspectNoSymlinkPath(normalized: string, platform: string): { ok: true;
 }
 
 /** True iff `child` is the same path as `parent` or strictly inside `parent` (safe for `..backup` names). */
-function sameOrInside(parent: string, child: string, platform: string): boolean {
+export function sameOrInside(parent: string, child: string, platform: string): boolean {
   const pathMod = platform === 'win32' ? win32 : posix;
   const sep = platform === 'win32' ? '\\' : '/';
   const p = platform === 'win32' ? parent.toLowerCase() : parent;
@@ -201,7 +201,7 @@ export function checkImportPath(
     return {
       ok: false,
       warnings: [],
-      error: 'Enter a full local path to a .zip file or a folder containing your Takeout archive parts (network paths and relative paths are not allowed).',
+      error: 'Enter a full local path to a .zip file or a folder with all its .zip parts (network paths and relative paths are not allowed).',
     };
   }
 
@@ -230,7 +230,7 @@ export function checkImportPath(
     return {
       ok: false,
       warnings: [],
-      error: 'Supported Takeout archives must be .zip files (or a folder containing .zip parts).',
+      error: 'Choose a .zip file, or a folder that contains .zip files.',
     };
   }
 

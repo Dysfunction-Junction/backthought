@@ -32,6 +32,21 @@
         <button type="submit" id="unlock" class="primary">Unlock</button>
       </form>
       <p id="gate-error" class="error" role="alert"></p>
+      <details id="other-vault" class="other-vault">
+        <summary>Use another vault</summary>
+        <form id="other-form" autocomplete="off">
+          <p id="other-current" class="help"></p>
+          <label for="other-path">Folder of the other vault</label>
+          <input type="text" id="other-path" autocomplete="off" spellcheck="false" aria-describedby="other-help" required>
+          <p id="other-help" class="help">For a new vault, type the path of an empty folder, or of one that does not exist yet.</p>
+          <label id="other-cloud" class="check" hidden><input type="checkbox" id="other-cloud-ok"> <span>Use this folder anyway</span></label>
+          <div class="actions">
+            <button type="submit" id="other-open" class="secondary" value="open">Open this vault</button>
+            <button type="submit" id="other-new" class="secondary" value="new">Make a new vault here</button>
+          </div>
+          <p id="other-error" class="error" role="alert"></p>
+        </form>
+      </details>
       <div id="gate-import" class="gate-import" hidden>
         <p id="gate-import-text" class="hint" role="status"></p>
         <button type="button" id="gate-import-stop" class="secondary">Stop import</button>
@@ -50,6 +65,7 @@
       <div id="sources" class="sources" role="group" aria-labelledby="sources-title">
         <h2 id="sources-title">Show only</h2>
       </div>
+      <button type="button" id="hide-sensitive" class="menu-item switch" role="switch" aria-checked="true"><span class="track" aria-hidden="true"></span>Hide sensitive records</button>
       <button type="button" id="lock" class="secondary lock"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>Lock now</button>
     </header>
 
@@ -58,12 +74,14 @@
         <h1 class="sr-only">Search</h1>
         <div id="search-tools"></div>
         <p id="search-status" class="count" role="status"></p>
+        <p id="search-hidden" class="help hidden-note" hidden>Some sensitive records are hidden.</p>
         <div id="search-results"></div>
       </section>
 
       <section id="timeline-view" class="list" aria-labelledby="timeline-title" hidden>
         <h1 id="timeline-title">Timeline</h1>
         <p id="timeline-status" class="count" role="status"></p>
+        <p id="timeline-hidden" class="help hidden-note" hidden>Some sensitive records are hidden.</p>
         <div id="timeline-days"></div>
         <button type="button" id="timeline-more" class="secondary wide" hidden>Load more</button>
         <section id="undated" aria-labelledby="undated-title" hidden>
@@ -82,7 +100,9 @@
         <div class="import-grid">
           <div>
             <form id="import-form" class="card" autocomplete="off">
-              <h2>Add an export</h2>
+              <h2>Add a file</h2>
+              <label for="import-source">Where does the file come from?</label>
+              <select id="import-source" required><option value="">Choose where it comes from...</option></select>
               <label for="import-path">Where is the .zip file, or the folder with all its parts?</label>
               <input type="text" id="import-path" autocomplete="off" spellcheck="false" aria-describedby="import-path-help" required>
               <p id="import-path-help" class="help">On Windows, right-click the file and choose "Copy as path". Then paste it here.</p>
@@ -102,14 +122,10 @@
             </div>
           </div>
           <div class="card">
-            <h2>Get your export from Google</h2>
-            <ol class="steps">
-              <li>Open takeout.google.com and sign in.</li>
-              <li>Choose "Deselect all". Then choose Mail, Calendar and Contacts.</li>
-              <li>Choose "Next step", then "Export once" and ".zip".</li>
-              <li>Google sends you an email when it is ready. This can take hours or days.</li>
-              <li>Download every part and keep them in one folder.</li>
-            </ol>
+            <h2>How to get the file</h2>
+            <p id="import-choose" class="hint">Choose where the file comes from. The steps for it show here.</p>
+            <ol id="import-steps" class="steps"></ol>
+            <p id="import-files" class="help" hidden></p>
             <p class="help">Items you already have are skipped, so you can import a newer export at any time.</p>
           </div>
         </div>

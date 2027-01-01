@@ -10,6 +10,7 @@ on:
       - 'scripts/**'
       - 'docs/LIMITS.md'
       - 'docs/USER_GUIDE.md'
+      - 'docs/releases/**'
       - 'LICENSE'
       - 'THIRD_PARTY_NOTICES'
       - 'package.json'
@@ -63,6 +64,8 @@ jobs:
               exit 1
             fi
           fi
+          # Fail before the build when the text of this release is missing.
+          node scripts/release-notes.mjs
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "Resolved release version: $ver"
 
@@ -372,6 +375,9 @@ jobs:
       RELEASE_VERSION: ${{ needs.meta.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets-final
@@ -383,14 +389,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The identifier scan would take the example address in the notes for a real one.
-          at='@'
+          news="$(node scripts/release-notes.mjs news "$RELEASE_VERSION")"
+          limits="$(node scripts/release-notes.mjs limits "$RELEASE_VERSION")"
           cat > release-notes.md <<EOF
           # BackThought ${GITHUB_REF_NAME}
 
-          Offline personal databank: encrypted append-only vault, local full-text search, guided Google Takeout import, and tamper-evident offline second copies.
+          Offline personal databank: encrypted append-only vault, local full-text search, guided import of your data exports, and tamper-evident offline second copies.
 
           > **Windows 11 Smart App Control: untested and not supported in unsigned builds (\`D-25\`).** GitHub runners do not enforce Smart App Control, and passing CI is not evidence that BackThought runs with it enabled. Never disable Windows Smart App Control to run BackThought; Smart App Control verification (\`O-2\`) moves to the first SignPath-signed build after public release.
+
+          ${news}
 
           ## 1. Download and verify
 
@@ -437,11 +445,7 @@ jobs:
           - **Windows, portable (x64, per-user, no admin):** with the zip and \`install.ps1\` in the same folder, run \`powershell -ExecutionPolicy Bypass -File .\install.ps1\`
           - **Linux (x86_64, glibc 2.35+, non-root):** with the tar.gz and \`install.sh\` in the same folder, run \`sh ./install.sh\`
 
-          ## Known limits in this version
-
-          - BackThought has no screen for browsing your data yet. The icon opens setup and import. You search by typing \`backthought search <word>\` in a terminal.
-          - Search results show the day you imported an item, not the item's own date. \`--from\` and \`--until\` also filter by the import day.
-          - A search with an apostrophe or an email address (for example \`don't\` or \`a${at}b.com\`) stops with an internal error. This is also in v0.1.0.
+          ${limits}
 
           ## Documentation
 

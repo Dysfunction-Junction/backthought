@@ -63,9 +63,10 @@ export const DEFAULT_TIMEOUTS: Readonly<Record<CommandName, number>> = {
   'vault reset-passphrase': 120,
   // P-2c1b: a rekey ends with a full index rebuild, so it gets the rebuild's limit.
   'vault rekey': 21600,
-  'search': 120,
-  'timeline': 120,
-  'show': 120,
+  // A-78: a read first brings a stale index up to date, and after an update of BackThought that is a full rebuild.
+  'search': 21600,
+  'timeline': 21600,
+  'show': 21600,
   'profile add': 120,
   'profile list': 120,
   'consent record': 120,
@@ -123,11 +124,13 @@ const READ_STRING_OPTIONS = ['sort', 'imported-from', 'imported-until', 'before'
  * A-70: `fts`: the query is a raw FTS5 expression. `undated`: also list items without a date. A `*-stdin` flag reads
  * that value from stdin line 2, after the credential on line 1, so it never appears in the process arguments.
  */
-const READ_BOOLEAN_OPTIONS = ['fts', 'undated', 'query-stdin', 'id-stdin', 'before-stdin'] as const;
+const READ_BOOLEAN_OPTIONS = ['fts', 'undated', 'hide-sensitive', 'query-stdin', 'id-stdin', 'before-stdin'] as const;
 const P1_STRING_OPTIONS = ['display-name', 'basis', 'note', 'child-prompts'] as const;
 const P3_STRING_OPTIONS = ['label', 'copy', 'anchor-svg', 'cadence', 'anchor'] as const;
 const P3_BOOLEAN_OPTIONS = ['qr-invert', 'include-keyring-irreversible', 'verify', 'adopt'] as const;
 const P2A_STRING_OPTIONS = ['confirm'] as const;
+/** A-73: `import --as <source>`. */
+const IMPORT_STRING_OPTIONS = ['as'] as const;
 /** P-5 (A-59): `backthought wizard --no-browser`. */
 const TOOL_BOOLEAN_OPTIONS = ['no-browser'] as const;
 
@@ -151,10 +154,10 @@ export function isTool(name: string | undefined): name is ToolName {
 
 const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
   'init': { words: 1, options: [...COMMON, 'passphrase-stdin', 'json'], keyed: false },
-  'import': { words: 1, positional: 'path', options: [...COMMON, ...CREDENTIAL, 'json', 'profile', 'collection'], keyed: true },
+  'import': { words: 1, positional: 'path', options: [...COMMON, ...CREDENTIAL, 'json', 'profile', 'collection', 'as'], keyed: true },
   'search': { words: 1, positional: 'query', options: [...COMMON, ...CREDENTIAL, 'json', ...FILTERS,
-    'imported-from', 'imported-until', 'sort', 'fts', 'query-stdin'], keyed: true },
-  'timeline': { words: 1, options: [...COMMON, ...CREDENTIAL, 'json', ...TIMELINE_FILTERS, 'undated', 'before', 'before-stdin'], keyed: true },
+    'imported-from', 'imported-until', 'sort', 'fts', 'hide-sensitive', 'query-stdin'], keyed: true },
+  'timeline': { words: 1, options: [...COMMON, ...CREDENTIAL, 'json', ...TIMELINE_FILTERS, 'undated', 'hide-sensitive', 'before', 'before-stdin'], keyed: true },
   'show': { words: 1, positional: 'item', options: [...COMMON, ...CREDENTIAL, 'json', 'id-stdin'], keyed: true },
   'vault verify': { words: 2, options: [...COMMON, 'json'], keyed: false },
   // P-5b (W4, A-62): read-only recovery key check (0 KDF, recovery key only, never writes).
@@ -199,17 +202,19 @@ const COMMANDS: Readonly<Record<CommandName, CommandSpec>> = {
 };
 
 const STRING_OPTIONS = new Set(['vault', 'timeout', ...FILTERS, ...P1_STRING_OPTIONS, ...P3_STRING_OPTIONS,
-  ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS]);
+  ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS, ...IMPORT_STRING_OPTIONS]);
 // `reveal` is a boolean (it takes no value), so the loose parse and `guardSecretInput` never count the token after
 // it as its value: that token stays a positional and is counted against the declared positionals.
 const ALL_OPTIONS: Record<string, ParseArgsOptionConfig> = Object.fromEntries(
   [...new Set([...COMMON, ...CREDENTIAL, ...FILTERS, ...P1_STRING_OPTIONS, ...P3_STRING_OPTIONS, ...P3_BOOLEAN_OPTIONS,
-    ...P2A_STRING_OPTIONS, ...READ_STRING_OPTIONS, ...READ_BOOLEAN_OPTIONS, ...TOOL_BOOLEAN_OPTIONS, 'json', 'reveal', 'version', 'all', 'fields-stdin'])]
+    ...P2A_STRING_OPTIONS, ...IMPORT_STRING_OPTIONS, ...READ_STRING_OPTIONS, ...READ_BOOLEAN_OPTIONS, ...TOOL_BOOLEAN_OPTIONS, 'json', 'reveal', 'version', 'all', 'fields-stdin'])]
     .map(name => [name, { type: STRING_OPTIONS.has(name) ? 'string' : 'boolean' } as ParseArgsOptionConfig]),
 );
 ALL_OPTIONS.help = { type: 'boolean', short: 'h' };
+ALL_OPTIONS.source = { type: 'string', multiple: true }; // A-72: a filter can stand for several sources
 
 export interface SearchFilters {
+  hideSensitive?: boolean;
   /** `from` and `until` filter the item date, `importedFrom` and `importedUntil` the import time (A-70). */
   from?: string;
   until?: string;
@@ -217,7 +222,7 @@ export interface SearchFilters {
   importedUntil?: string;
   sort?: 'best' | 'newest';
   fts?: boolean;
-  source?: string;
+  source?: string[];
   profile?: string;
   collection?: string;
   tier?: string;
@@ -252,6 +257,7 @@ export type ParsedCommand =
     targetCollection?: string;
     importProfile?: string;
     importCollection?: string;
+    importSource?: string;
     displayName?: string;
     basis?: string;
     note?: string;
@@ -350,6 +356,16 @@ export function parseCursor(text: string, undated: boolean): TimelineCursor {
 
 function textOption(raw: string | boolean | undefined): string | undefined {
   return typeof raw === 'string' ? raw : undefined;
+}
+
+const MAX_SOURCE_FILTERS = 64;
+
+function sourceOption(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  const list = raw as string[]; // `multiple` makes it a list
+  if (list.some(source => source === '')) throw usage('--source needs a value');
+  if (list.length > MAX_SOURCE_FILTERS) throw usage(`give at most ${MAX_SOURCE_FILTERS} sources`);
+  return list;
 }
 
 function childPromptsOption(raw: string | boolean | undefined): boolean {
@@ -618,6 +634,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     targetCollection: spec.positional === 'collection' ? operand : undefined,
     importProfile: command === 'import' ? textOption(values.profile) : undefined,
     importCollection: command === 'import' ? textOption(values.collection) : undefined,
+    importSource: values.as as string | undefined,
     displayName: command === 'profile add' ? textOption(values['display-name']) : undefined,
     basis,
     note: command === 'consent record' ? textOption(values.note) : undefined,
@@ -626,7 +643,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
     filters: command !== 'search' && command !== 'timeline' ? {} : {
       from: dateOption(values.from, 'from'),
       until: dateOption(values.until, 'until'),
-      source: textOption(values.source),
+      source: sourceOption(values.source),
       profile: textOption(values.profile),
       collection: textOption(values.collection),
       tier: textOption(values.tier),
@@ -635,6 +652,7 @@ export function parseCommandLine(argv: readonly string[], env: Readonly<Record<s
       ...(values['imported-until'] !== undefined ? { importedUntil: dateOption(values['imported-until'], 'imported-until') } : {}),
       ...(values.sort !== undefined ? { sort: sortOption(values.sort) } : {}),
       ...(values.fts === true ? { fts: true } : {}),
+      ...(values['hide-sensitive'] === true ? { hideSensitive: true } : {}),
     },
     ...(spec.positional === 'target' ? { target: operand } : {}),
     ...(spec.positional === 'output' ? { output: operand } : {}),
@@ -689,7 +707,7 @@ Commands:
   wizard                                    Set up BackThought in a page in your browser (this computer only).
   check                                     Check this computer (memory, processor, graphics, disk) and its tier.
   init                                      Create a new vault (asks for a new passphrase).
-  import <archive|folder>                   Import a Takeout archive, then update the index.
+  import <archive|folder>                   Import an export file, then update the index.
   search <words>                            Search the index.
   timeline                                  List items, newest first by their own date.
   show <item-id>                            Show one item: its title, dates, source and readable text.
@@ -740,24 +758,29 @@ Secrets are never read from arguments or environment variables. They come from a
 terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
 `,
   'init': 'Usage: backthought init [--vault <dir>] [--passphrase-stdin]\n',
-  'import': 'Usage: backthought import <archive.zip|first-part.zip|folder> [--profile <me|partner|child|other>] [--collection <profile>/<name>]\n'
-    + '       [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
-    + '  A --collection name must start with the import profile and a slash, for example me/holidays.\n',
+  'import': 'Usage: backthought import <archive.zip|first-part.zip|folder> [--as <source>] [--profile <me|partner|child|other>]\n'
+    + '       [--collection <profile>/<name>] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '  A --collection name must start with the import profile and a slash, for example me/holidays.\n'
+    + '  --as names what the file is. Without it, Google Takeout and BackThought records are recognised by themselves.\n'
+    + '  An unknown name prints the list of sources and how to get each file.\n',
   'search': 'Usage: backthought search <words> | --query-stdin  [--from <date>] [--until <date>] [--imported-from <date>]\n'
-    + '       [--imported-until <date>] [--source <s>] [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
-    + '       [--sort <best|newest>] [--fts] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
+    + '       [--imported-until <date>] [--source <s>]... [--profile <p>] [--collection <c>] [--tier <t>] [--limit <1-1000>]\n'
+    + '       [--sort <best|newest>] [--fts] [--hide-sensitive] [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Finds items that hold all the words (at most 100). The last word also matches the start of a longer word.\n'
     + '  Punctuation is ignored.\n'
     + '  --from / --until filter by the item\'s own date and leave out items without one. --imported-from /\n'
     + '  --imported-until filter by the import time. The --until dates are not included.\n'
+    + '  --source <s>: only items of this source, for example google-takeout/mail or records/messages. Repeat it for more.\n'
     + '  --sort newest: the newest of all matches by their own date, items without a date last. Default: the best matches.\n'
     + '  --fts: the query is a raw SQLite FTS5 expression, for example \'invoice NOT draft\'.\n'
+    + '  --hide-sensitive: leave out items at the levels secret, child and clinical. It changes only what is printed.\n'
     + '  --query-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the query.\n',
-  'timeline': 'Usage: backthought timeline [--from <date>] [--until <date>] [--source <s>] [--profile <p>] [--collection <c>]\n'
-    + '       [--undated] [--limit <1-1000>] [--before <position> | --before-stdin] [--json]\n'
+  'timeline': 'Usage: backthought timeline [--from <date>] [--until <date>] [--source <s>]... [--profile <p>] [--collection <c>]\n'
+    + '       [--undated] [--hide-sensitive] [--limit <1-1000>] [--before <position> | --before-stdin] [--json]\n'
     + '       [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Lists items, newest first by their own date (50 unless you give --limit). When there are more, the output ends\n'
     + '  with the position of the next page (`--json`: next): repeat the command with --before and that position.\n'
+    + '  --hide-sensitive: leave out items at the levels secret, child and clinical. It changes only what is printed.\n'
     + '  --undated: also list items without a date, after all others. A date filter leaves them out.\n'
     + '  --before-stdin (needs a stdin credential flag): stdin line 1 is the credential and line 2 the position.\n',
   'show': 'Usage: backthought show <item-id> | --id-stdin  [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
@@ -833,6 +856,7 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
     + '  `backthought vault rekey <collection>`, and on each second copy until that copy\'s next `backthought vault seal` after\n'
     + '  the rekey; the ciphertext stays on disk. A redacted consent record or collection name stays readable in the\n'
     + '  vault: it is under the owner\'s system key, which no rekey destroys.\n'
+    + '  Of a line of a records file, the older versions of the same record are redacted too, and listed.\n'
     + '  Refused while a collection rekey is unfinished. If the command stops, run it again.\n',
   'redact status': 'Usage: backthought redact status <seq> [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Shows hidden, removed from the index, and key destroyed, without changing anything.\n',

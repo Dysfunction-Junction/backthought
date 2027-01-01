@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { recordIdentity, versionRank } from 'vault';
 import type { openVaultReplay, VaultReplayItem } from 'vault';
 import { IndexError, transaction } from './driver.ts';
 import type { SqlDriver } from './driver.ts';
@@ -105,8 +106,8 @@ function prepareStatements(db: SqlDriver) {
     insertItemKey: db.prepare('INSERT OR IGNORE INTO item_keys VALUES (?)'),
     insertItem: db.prepare(`
       INSERT INTO items (item_id, event_seq, source, profile, collection, tier, sensitivity,
-        title, path, mime, size, source_at, imported_at, blob_id, key_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        title, path, mime, size, source_at, imported_at, blob_id, key_id, record, version_rank)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `),
     insertPlace: db.prepare('INSERT INTO places VALUES (?, ?, ?, ?, ?, ?)'),
     pendingItems: db.prepare(`
@@ -122,6 +123,10 @@ function prepareStatements(db: SqlDriver) {
     deleteRekeySource: db.prepare(
       'DELETE FROM event_origin WHERE event_seq IN (SELECT event_seq FROM items WHERE event_seq=? AND profile=? AND collection=?)',
     ),
+    // A-78: the version of a record that is listed now.
+    listedVersion: db.prepare('SELECT event_seq, version_rank FROM items WHERE record=?'),
+    isScopeHidden: db.prepare("SELECT 1 FROM hidden WHERE (scope, target) IN (('key', ?), ('profile', ?), ('collection', ?))"),
+    deleteOrigin: db.prepare('DELETE FROM event_origin WHERE event_seq=?'),
     insertChunk: db.prepare('INSERT INTO chunks VALUES (?, ?, ?, ?)'),
     insertLocation: db.prepare('INSERT OR IGNORE INTO blob_locator VALUES (?, ?, ?, ?, ?, ?, ?)'),
     markDerived: db.prepare('UPDATE items SET derived=1 WHERE event_seq=?'),
@@ -225,6 +230,18 @@ function projectEvent(stmts: Statements, { event, seq, keyId }: Event): void {
     && profile !== null && collection !== null) {
     stmts.deleteRekeySource.run(from, profile, collection);
   }
+  // A-78: only the newest version of a record is listed. This comes before the hidden check, so a hidden newest version
+  // does not bring an older one back, in an update and in a rebuild alike. A version in a withdrawn or erased collection
+  // replaces nothing: the other versions can be in a collection that the person kept.
+  const record = recordIdentity(event);
+  const rank = record === undefined ? null : versionRank(body, seq);
+  if (record !== undefined && !stmts.isScopeHidden.get(keyId, profile, collection)) {
+    const listed = stmts.listedVersion.get(record);
+    if (listed) {
+      if (rank! < (listed.version_rank as number)) return;
+      stmts.deleteOrigin.run(listed.event_seq);
+    }
+  }
   if (stmts.isHidden.get(itemId, String(seq), keyId, profile, collection)) return;
 
   stmts.insertOrigin.run(seq, keyId, profile, collection);
@@ -238,7 +255,7 @@ function projectEvent(stmts: Statements, { event, seq, keyId }: Event): void {
       optionalString(event.tier ?? body.tier, 'tier') ?? 'public', optionalString(event.sensitivity, 'sensitivity'),
       optionalString(body.title, 'title'), optionalString(body.path, 'path'), optionalString(body.mime, 'mime'),
       body.size === undefined ? null : integer(body.size, 'size'), itemDate(body.source_ts),
-      importDate(string(event.ts, 'timestamp')), blob, keyId);
+      importDate(string(event.ts, 'timestamp')), blob, keyId, record ?? null, rank);
     if (body.place !== undefined) {
       const place = object(body.place, 'place');
       stmts.insertPlace.run(

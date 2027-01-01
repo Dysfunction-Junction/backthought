@@ -74,25 +74,62 @@ export {
 } from './importers/mail.js';
 export type { ParsedEmail, ParsedEmailAddress } from './importers/mail.js';
 
+export {
+  formatRecord,
+  MAX_RECORD_LINE_BYTES,
+  RECORD_CATEGORIES,
+  RECORD_MIME,
+  recordsImporter,
+  recordsImporters,
+} from './importers/records.js';
+export type { RecordCategory } from './importers/records.js';
+
+export { CHROME_HISTORY_MIME, CHROME_SOURCE_ID, chromeImporter, formatChromeHistory } from './importers/chrome.js';
+export { FACEBOOK_MESSAGES_MIME, FACEBOOK_SOURCE_ID, facebookImporter, facebookThreads, formatFacebookMessages } from './importers/facebook.js';
+export { formatMarkdown, MARKDOWN_MIME, MARKDOWN_SOURCE_ID, markdownImporter } from './importers/markdown.js';
+export { CHATGPT_MIME, CHATGPT_SOURCE_ID, chatgptImporter, formatChatgptChat } from './importers/chatgpt.js';
+export { CLAUDE_MIME, CLAUDE_SOURCE_ID, claudeImporter, formatClaudeChat } from './importers/claude.js';
+
 export { computeBlobId, deriveCollectionIdKey, loadExistingItemKeys, tombstoneDigest } from './vault-state.js';
 export type { ReadVaultRecordFn } from './vault-state.js';
 
 export { importArchive, ImportError } from './pipeline.js';
 export type { ImportArchiveOptions, ImportErrorCode } from './pipeline.js';
 
-import { calendarDeriver, calendarImporter } from './importers/calendar.js';
-import { contactsDeriver, contactsImporter } from './importers/contacts.js';
-import { mailDeriver, mailImporter } from './importers/mail.js';
+export { archiveFor, IMPORT_SOURCES, importersFor } from './sources.js';
+export type { ImportSource } from './sources.js';
+
+import { calendarDeriver } from './importers/calendar.js';
+import { contactsDeriver } from './importers/contacts.js';
+import { mailDeriver } from './importers/mail.js';
+import type { Buffer } from 'node:buffer';
+import { CHATGPT_MIME, formatChatgptChat } from './importers/chatgpt.js';
+import { CHROME_HISTORY_MIME, formatChromeHistory } from './importers/chrome.js';
+import { CLAUDE_MIME, formatClaudeChat } from './importers/claude.js';
+import { FACEBOOK_MESSAGES_MIME, formatFacebookMessages } from './importers/facebook.js';
+import { formatMarkdown, MARKDOWN_MIME } from './importers/markdown.js';
+import { formatRecord, RECORD_MIME } from './importers/records.js';
+import { importersFor } from './sources.js';
 import type { Deriver, Importer } from './types.js';
 
-export const DEFAULT_IMPORTERS: readonly Importer[] = Object.freeze([
-  contactsImporter,
-  calendarImporter,
-  mailImporter,
-]);
+/** The importers that work without a chosen source: they match exact paths only. */
+export const DEFAULT_IMPORTERS: readonly Importer[] = Object.freeze([...importersFor()!]);
 
 export const DEFAULT_DERIVERS: readonly Deriver[] = Object.freeze([
   contactsDeriver,
   calendarDeriver,
   mailDeriver,
+]);
+
+/**
+ * A-72: the text of the item types that `describe.ts` renders, by MIME type. The indexed text of a type must not change
+ * without a new `DERIVER_VERSION` in the command line. `truncated`: the bytes are the start of a larger item.
+ */
+export const DESCRIBED_TYPES: ReadonlyMap<string, (bytes: Buffer, truncated: boolean, mime: string | null) => string> = new Map([
+  [RECORD_MIME, formatRecord],
+  [CHROME_HISTORY_MIME, formatChromeHistory],
+  [FACEBOOK_MESSAGES_MIME, formatFacebookMessages],
+  [MARKDOWN_MIME, formatMarkdown],
+  [CHATGPT_MIME, formatChatgptChat],
+  [CLAUDE_MIME, formatClaudeChat],
 ]);

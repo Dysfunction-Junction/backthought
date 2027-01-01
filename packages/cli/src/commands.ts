@@ -55,6 +55,7 @@ export interface CommandRequest {
   targetCollection?: string;
   importProfile?: string;
   importCollection?: string;
+  importSource?: string;
   displayName?: string;
   basis?: string;
   note?: string;
@@ -814,63 +815,73 @@ async function readIndex<T>(
 
 /** What search and timeline results share. `date` (the v0.1 field) is the item date since A-70. */
 async function listed(item: IndexedItem) {
-  const { itemTitle } = await import('./derive.ts');
+  const { isWholeDay, itemTitle } = await import('./derive.ts');
+  const wholeDay = isWholeDay(item.mime, item.head);
   return {
     date: item.source_at, itemDate: item.source_at, importedAt: item.imported_at, source: item.source,
     title: itemTitle(item.title, item.mime, item.head), itemId: item.item_id, eventSeq: item.event_seq,
+    ...(wholeDay === undefined ? {} : { wholeDay }),
   };
 }
+
+const dateText = (date: string | null, wholeDay?: boolean) => (wholeDay ? date?.slice(0, 10) : date);
 
 /** A-49: each line names its event sequence number, so a redaction target can be picked without --json. */
 function resultLine(r: Awaited<ReturnType<typeof listed>> & { snippet: string }): string {
   const id = r.itemId === String(r.eventSeq) ? '' : `  item ${r.itemId}`;
   const text = r.title === null || r.snippet.includes(r.title) ? r.snippet : [r.title, r.snippet].filter(Boolean).join(' | ');
-  const date = r.itemDate ?? `imported ${r.importedAt}`;
+  const date = dateText(r.itemDate, r.wholeDay) ?? `imported ${r.importedAt}`;
   return printable(`${date}  ${r.source}  event ${r.eventSeq}${id}  ${text}`).replace(/[\n\t]/gu, ' ') + '\n';
 }
 
 async function search(ctx: Context): Promise<void> {
   const query = ctx.request.query ?? '';
-  const hits = await readIndex(ctx, (index, options) => index.searchIndex(options, query, ctx.request.filters));
+  const { hits, hidden } = await readIndex(ctx, (index, options) => index.searchIndexShown(options, query, ctx.request.filters));
   const { shownText } = await import('./derive.ts');
   const results = [];
   for (const hit of hits) results.push({ ...await listed(hit), snippet: oneLine(shownText(hit.mime, hit.snippet)), score: hit.score });
-  if (ctx.request.json) ctx.out({ results });
-  else ctx.out(results.map(resultLine).join('') || 'No results.\n');
+  if (ctx.request.json) ctx.out({ results, ...hiddenField(ctx, hidden) });
+  else ctx.out((results.map(resultLine).join('') || 'No results.\n') + (hidden ? HIDDEN_LINE : ''));
 }
+
+/** A-76: only `--hide-sensitive` adds this field. */
+const hiddenField = (ctx: Context, hidden: boolean) => (ctx.request.filters.hideSensitive ? { hidden } : {});
+const HIDDEN_LINE = 'Some sensitive items are hidden.\n';
 
 const TIMELINE_SNIPPET_CHARS = 200;
 
 async function timeline(ctx: Context): Promise<void> {
   const { before, undated, filters } = ctx.request;
-  const page = await readIndex(ctx, (index, options) => index.timelineIndex(options, { ...filters, before, undated }));
+  const page = await readIndex(ctx, (index, options) => index.timelineIndexShown(options, { ...filters, before, undated }));
   const { timelineText } = await import('./derive.ts');
   const items = [];
   for (const item of page.items) {
     items.push({ ...await listed(item), snippet: oneLine(timelineText(item.mime, item.head), TIMELINE_SNIPPET_CHARS) });
   }
   const next = page.next === null ? null : formatCursor(page.next);
-  if (ctx.request.json) ctx.out({ items, next });
-  else ctx.out((items.map(resultLine).join('') || 'No items.\n') + (next === null ? '' : `More items: add --before ${next}\n`));
+  if (ctx.request.json) ctx.out({ items, next, ...hiddenField(ctx, page.hidden) });
+  else ctx.out((items.map(resultLine).join('') || 'No items.\n') + (next === null ? '' : `More items: add --before ${next}\n`)
+    + (page.hidden ? HIDDEN_LINE : ''));
 }
 
 async function show(ctx: Context): Promise<void> {
-  const { displayText, itemTitle, loadParsers } = await import('./derive.ts');
+  const { displayText, isWholeDay, itemTitle, loadParsers } = await import('./derive.ts');
   const parsers = await loadParsers();
   const item = await readIndex(ctx, (index, options) => index.readIndexItem(options, ctx.request.itemId ?? '',
     (record, frames) => ({ ...record, ...displayText(parsers, record.mime, frames) })));
   // One answer for an unknown, hidden, erased or redacted item: it never says that something was there.
   if (item === undefined) throw new CliError('NOT_FOUND', 'the vault holds no item with this id');
+  const wholeDay = isWholeDay(item.mime, item.text);
   const shown = {
     itemId: item.itemId, eventSeq: item.eventSeq, title: itemTitle(item.title, item.mime, item.text),
     itemDate: item.sourceAt, importedAt: item.importedAt, source: item.source, profile: item.profile,
-    text: item.text, truncated: item.truncated,
+    text: item.text, truncated: item.truncated, ...(wholeDay === undefined ? {} : { wholeDay }),
   };
   if (ctx.request.json) {
     ctx.out(shown);
     return;
   }
-  ctx.out(printable(`Title: ${shown.title ?? '(none)'}\nDate: ${shown.itemDate ?? '(none)'}\nImported: ${shown.importedAt}\n`
+  ctx.out(printable(`Title: ${shown.title ?? '(none)'}\nDate: ${dateText(shown.itemDate, wholeDay) ?? '(none)'}\nImported: ${shown.importedAt}\n`
     + `Source: ${shown.source}\nProfile: ${shown.profile}\n\n${shown.text || '(no readable text)'}\n`
     + (shown.truncated ? '\n(The text was cut: this item is too large to show in full.)\n' : '')));
 }
@@ -1291,6 +1302,7 @@ function copyForward(
                 ...body, blob,
                 item_key: importers.computeItemKey(event.profile, event.collection, event.source, body.path, blob),
                 rekeyed_from: item.seq,
+                first_seq: vault.versionRank(body, item.seq), // A-78: a copy keeps the place of its first import
               },
             },
           }]);
@@ -1511,18 +1523,22 @@ export interface ImportSummary {
   runs: 1 | 2;
 }
 
+/** The archive held no item that the chosen importers know, not even a bad one. */
+const nothingRead = (s: ImportSummary): boolean => s.itemsAdded + s.itemsAlreadyPresent + s.itemsSkipped + s.itemsRefusedRedacted === 0;
+
 /** Design 4a.3 step 5: every archive item counted once. Skips, parts and entries come from the LAST run. */
 export function summarise(runA: ImportResult, runB: ImportResult | undefined, collectionsCreated: number): ImportSummary {
   const last = runB ?? runA;
-  const skippedByReason: Record<string, number> = {};
-  for (const error of last.itemErrors) skippedByReason[error.code] = (skippedByReason[error.code] ?? 0) + 1;
   return {
     itemsAdded: runA.totalItemsImported + (runB?.totalItemsImported ?? 0),
-    itemsAlreadyPresent: runA.totalItemsSkipped - runA.totalItemsErrored,
+    // A-72: Run A defers an item whose collection has no key yet. An item that Run A deferred and Run B did not add is a
+    // second copy of an item in the same archive, so it counts as already present.
+    itemsAlreadyPresent: runA.totalItemsSkipped - runA.totalItemsErrored
+      + (runB === undefined ? 0 : runA.totalItemsDeferred - runB.totalItemsImported),
     itemsSkipped: last.totalItemsErrored,
     // A-49: Run B reads the whole archive again and refuses the same items again, so the count comes from Run A only.
     itemsRefusedRedacted: runA.totalItemsRefusedRedacted ?? 0,
-    skippedByReason,
+    skippedByReason: { ...last.itemErrorCounts },
     partsCount: last.partsCount,
     parts: last.parts,
     unrecognisedEntries: last.unrecognisedEntries.length,
@@ -1684,6 +1700,8 @@ function maybeCollectGarbage(): void {
 const IMPORT_BATCH_MAX_BYTES = 1024 * 1024;
 const IMPORT_BATCH_MAX_ITEMS = 8;
 const IMPORT_GC_EVERY_BATCHES = 32;
+/** Large items: their buffers wait for a collection, and on Linux that made the peak differ by 30 MiB between two runs. */
+const IMPORT_GC_EVERY_BYTES = 4 * 1024 * 1024;
 
 async function importRun(
   ctx: Context,
@@ -1710,6 +1728,7 @@ async function importRun(
   let archive: Awaited<ReturnType<typeof openParts>> | undefined;
   let tombstoneKey: Buffer | undefined;
   let batches = 0;
+  let bytes = 0;
   try {
     // A-49, A-50, A-53: the vault-wide tombstone key, derived with the codec's `tombstoneKey` (the only derivation of
     // it, from the keyring's signing seed), and zeroed in `finally`.
@@ -1721,7 +1740,11 @@ async function importRun(
       appendBatch(items: Parameters<typeof opened.appendBatch>[0]) {
         const results = opened.appendBatch(items);
         ctx.storedEvents += results.filter(result => result.type === 'event').length;
-        if (++batches % IMPORT_GC_EVERY_BATCHES === 0) maybeCollectGarbage();
+        for (const item of items) if (item.type === 'blob') bytes += item.plaintext.length;
+        if (++batches >= IMPORT_GC_EVERY_BATCHES || bytes >= IMPORT_GC_EVERY_BYTES) {
+          batches = bytes = 0;
+          maybeCollectGarbage();
+        }
         return results;
       },
       closeSegment: () => opened.closeSegment(),
@@ -1730,9 +1753,9 @@ async function importRun(
     ctx.importTombstones = lookup.tombstones;
     stall(ctx.hooks);
     return await importers.importArchive({
-      archive,
+      archive: importers.archiveFor(archive, ctx.request.importSource),
       writer: counting,
-      importers: importers.DEFAULT_IMPORTERS,
+      importers: importers.importersFor(ctx.request.importSource)!, // the name was checked before the secret was read
       profile,
       // P-1 fix round 1 (B1): every name, explicit or default, must be `<profile>/...`.
       resolveCollection: ({ profile: itemProfile, source, sourceTs }) =>
@@ -1899,7 +1922,9 @@ async function importCommand(ctx: Context): Promise<void> {
       + `Skipped: ${summary.itemsSkipped}${reasons ? ` (${reasons})` : ''}.\n`
       + `${IMPORT_REFUSED_REDACTED_TEXT}: ${summary.itemsRefusedRedacted}.\n`
       + `Parts seen: ${summary.partsCount}. Unrecognised entries: ${summary.unrecognisedEntries}.\n`
-      + (summary.collectionsCreated > 0 ? `New collection keys: ${summary.collectionsCreated}.\n` : ''));
+      + (summary.collectionsCreated > 0 ? `New collection keys: ${summary.collectionsCreated}.\n` : '')
+      + (summary.skippedByReason.ENTRY_OTHER_KIND ? 'Some of this file comes from another app than the one after --as.\n' : '')
+      + (nothingRead(summary) ? 'Nothing in this file could be imported. Is it the right file? `backthought import --help` shows how to name its source.\n' : ''));
   });
 }
 
@@ -2324,6 +2349,8 @@ interface RedactionStateValue {
   itemsHidden: number | null;
   /** F1: hidden only because its bytes match the redaction of this other event. */
   sameBytesAs: number | null;
+  /** A-78: redacted too, because it is an older version of the record of this other event. */
+  olderVersionOf: number | null;
 }
 
 const REDACT_RECOVERY_TEXT = 'recovery needed (run the same redact again to finish it)';
@@ -2346,11 +2373,12 @@ function redactionJson(state: RedactionStateValue) {
     seq: state.seq, hidden: state.hidden, removedFromIndex: state.removedFromIndex, keyDestroyed: state.keyDestroyed,
     itemsHidden: state.itemsHidden,
     ...(state.sameBytesAs === null ? {} : { sameBytesAs: state.sameBytesAs }),
+    ...(state.olderVersionOf === null ? {} : { olderVersionOf: state.olderVersionOf }),
   };
 }
 
 function redactionLines(state: RedactionStateValue): string {
-  return `Event ${state.seq}:\n`
+  return `Event ${state.seq}${state.olderVersionOf === null ? '' : ` (an older version of event ${state.olderVersionOf})`}:\n`
     + `  Hidden: ${redactYesNo(state.hidden)}${state.sameBytesAs === null ? '' : ` (same bytes as redacted event ${state.sameBytesAs})`}\n`
     + `  Removed from the index: ${redactYesNo(state.removedFromIndex)}\n`
     + `  Key destroyed: ${KEY_NOT_YET_TEXT}\n`

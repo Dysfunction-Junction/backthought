@@ -13,6 +13,7 @@ function loadPage(beaconQueued) {
   elements.get('closed-note').hidden = true;
   document.getElementById = id => elements.get(id);
   document.querySelectorAll = () => [];
+  document.querySelector = () => null;
   const fetches = [];
   const beacons = [];
   let beat;

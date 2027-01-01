@@ -166,6 +166,136 @@ try {
     results.push(checkMeasurement('show', credential, dense));
   }
 
+  // 3c. A records file of about 80 MB (A-72): lines up to the 8 MiB limit, in the forms that cost the most to check and
+  // to read, short lines, bad lines and a line over the limit. Its own home, and both ways to unlock.
+  const line = (id, fields, unknown = '') => `{${unknown}${JSON.stringify({ v: 1, id, title: `TEST ONLY ${id}`, time: '2024-03-10', ...fields }).slice(1)}`;
+  const longLines = [
+    line('ascii', { text: 'velmoquist '.repeat(760_000) }),
+    line('wide', { text: '\u4e16\u754c '.repeat(1_190_000) }),
+    line('escaped', { text: 'E' }).replace('"E"', `"${'\\u4e16'.repeat(1_390_000)}"`),
+    line('nested', { text: 'velmoquist' }, `"x":[${'[],'.repeat(2_700_000)}[]],`),
+    line('objects', { text: 'velmoquist' }, `"x":[${'{"a":""},'.repeat(900_000)}0],`),
+  ];
+  const recordLines = [...longLines, line('over', { text: 'x'.repeat(9 * 1024 * 1024) }), ...Array(100_000).fill('{}'),
+    ...Array.from({ length: SMOKE ? 20 : 200 }, (_, i) => line(`short-${i}`, { text: `velmoquist ${i}` }))];
+  for (let i = 0; i < 5; i++) recordLines.push(line(`more-${i}`, { text: `${i} \u00e9`.repeat(1_700_000) }));
+  const recordsArchive = join(root, 'records.zip');
+  await writeZipArchive(recordsArchive, [{ path: 'backthought-records/v1/messages/a.jsonl', data: Buffer.from(recordLines.join('\n'), 'utf8'), compression: 'store' }]);
+  for (const [credential, flag, secret, base] of [['recovery', '--recovery-key-stdin', recoveryKey, homeRec], ['passphrase', '--passphrase-stdin', PASSPHRASE, homePass]]) {
+    const home = join(root, `home-records-${credential}`);
+    cpSync(base, home, { recursive: true });
+    const cli = argv => {
+      const result = measureCliPeakRss([...argv, '--vault', home, flag, '--json'], { stdin: secret + '\n' });
+      assert.equal(result.status, 0, `${argv[0]} (records, ${credential}) failed: ${result.stderr}`);
+      return result;
+    };
+    const imported = cli(['import', recordsArchive]);
+    const { itemsAdded, itemsSkipped } = JSON.parse(imported.stdout);
+    assert.equal(itemsAdded + itemsSkipped, recordLines.length);
+    assert.equal(itemsSkipped, 100_001);
+    results.push(checkMeasurement('import', credential, imported));
+    const found = cli(['search', 'velmoquist']);
+    assert.ok(JSON.parse(found.stdout).results.length > 0);
+    results.push(checkMeasurement('search', credential, found));
+    const listed = JSON.parse(cli(['timeline', '--limit', '1000']).stdout).items;
+    for (const id of ['wide', 'nested', 'escaped']) {
+      results.push(checkMeasurement('show', credential, cli(['show', listed.find(item => item.title === `TEST ONLY ${id}`).itemId])));
+    }
+    results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
+  }
+
+  // 3d. A web history of about 70 MB and a chat of about 75 MB (A-77), with the entries that cost the most: single
+  // entries near the 1 MiB limit on many days, one over the limit, and a million tiny ones. Both are in one zip: that costs
+  // more memory than two imports.
+  const at = i => Date.UTC(2024, 11, 30) - i * 400_000;
+  const dated = Array.from({ length: SMOKE ? 3_000 : 100_000 }, (_, i) => JSON.stringify({
+    favicon_url: 'https://example.org/favicon.ico', page_transition_qualifier: 'CLIENT_REDIRECT', title: `TEST ONLY velmoquist page ${i} \u00e9\u4e16`,
+    url: `https://example.org/${i}?q=${'x'.repeat(i % 200)}`, time_usec: at(i) * 1000, client_id: 'c2ludGhldGlj' }));
+  for (let day = 1; day <= 32; day++) {
+    dated.push(JSON.stringify({ title: `TEST ONLY large ${day} ${'velmoquist '.repeat(94_000)}`, time_usec: Date.UTC(2010, 0, day) * 1000 }));
+  }
+  const visits = [...dated, JSON.stringify({ title: 'x'.repeat(2 * 1024 * 1024) }), ...Array(SMOKE ? 20_000 : 1_000_000).fill('1')];
+  const chat = file => ({
+    participants: [{ name: 'Nora Fieldling' }, { name: 'Ola Example' }], title: 'TEST ONLY chat', thread_path: 'inbox/test_1',
+    messages: Array.from({ length: SMOKE ? 500 : 10_000 }, (_, i) => ({
+      sender_name: 'Nora Fieldling', timestamp_ms: at((file * 10_000 + i) * 4), content: `velmoquist \u00c3\u00a9 ${'word '.repeat(i < 8 ? 205_000 : i % 60)}`, reactions: [{ reaction: '\u00f0', actor: 'Ola Example' }] })),
+  });
+  const listsArchive = join(root, 'lists.zip');
+  await writeZipArchive(listsArchive, [
+    { path: 'Takeout/Chrome/History.json', data: Buffer.from(`{"Browser History":[${visits.join(',\n')}]}`, 'utf8'), compression: 'store' },
+    ...Array.from({ length: 7 }, (_, i) => ({ path: `your_facebook_activity/messages/inbox/test_1/message_${i + 1}.json`, data: Buffer.from(JSON.stringify(chat(i)), 'utf8'), compression: 'store' })),
+  ]);
+  for (const [credential, flag, secret, base] of [['recovery', '--recovery-key-stdin', recoveryKey, homeRec], ['passphrase', '--passphrase-stdin', PASSPHRASE, homePass]]) {
+    const home = join(root, `home-lists-${credential}`);
+    cpSync(base, home, { recursive: true });
+    const cli = argv => {
+      const result = measureCliPeakRss([...argv, '--vault', home, flag, '--json'], { stdin: secret + '\n' });
+      assert.equal(result.status, 0, `${argv[0]} (lists, ${credential}) failed: ${result.stderr}`);
+      return result;
+    };
+    const imported = cli(['import', listsArchive]);
+    const summary = JSON.parse(imported.stdout);
+    assert.deepEqual(summary.skippedByReason, { ENTRY_TOO_LONG: 1 });
+    assert.ok(summary.itemsAdded > (SMOKE ? 20 : 500), `${summary.itemsAdded} items`);
+    results.push(checkMeasurement('import', credential, imported));
+    const hits = cli(['search', 'velmoquist', '--limit', '1000']);
+    results.push(checkMeasurement('search', credential, hits));
+    const large = JSON.parse(hits.stdout).results.find(item => item.itemDate?.startsWith('2010'));
+    assert.ok(large, 'a day with one large entry is found');
+    results.push(checkMeasurement('show', credential, cli(['show', large.itemId])));
+    results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
+  }
+
+  // 3e. Chats with AI apps (A-80) near the 8 MiB limit, in the forms that cost the most: one long answer, letters that
+  // take two bytes each in memory, as many messages as are read, tiny nodes, and many parts in one message.
+  const said = (role, text) => `"message":{"author":{"role":"${role}"},"create_time":1710059400.5,"content":{"content_type":"text","parts":[${text}]}}`;
+  const gpt = (id, mapping, current = '1') => `{"title":"TEST ONLY ${id}","create_time":1710059400.5,"update_time":1710059500,"conversation_id":"${id}","current_node":"${current}","mapping":{${mapping}}}`;
+  const chain = (count, text) => Array.from({ length: count }, (_, i) => `"${i + 1}":{"parent":"${i}",${said(i % 2 ? 'assistant' : 'user', JSON.stringify(text))}}`).join(',');
+  const chats = [
+    gpt('long', `"1":{${said('user', JSON.stringify('velmoquist '.repeat(750_000)))}}`),
+    gpt('wide', `"1":{${said('user', JSON.stringify(`velmoquist ${'\u4e16\u754c '.repeat(1_150_000)}`))}}`),
+    gpt('many', chain(49_000, 'velmoquist'), '49000'),
+    gpt('nodes', `"1":{${said('user', '"velmoquist"')}},${Array.from({ length: 600_000 }, (_, i) => `"n${i}":{}`).join(',')}`),
+    gpt('parts', `"1":{${said('user', `"velmoquist"${',""'.repeat(2_600_000)}`)}}`),
+    ...Array.from({ length: SMOKE ? 20 : 2_000 }, (_, i) => gpt(`short-${i}`, chain(8, `velmoquist ${i} ${'word '.repeat(i % 400)}`), '8')),
+    ...Array.from({ length: 5 }, (_, i) => gpt(`more-${i}`, chain(30, `velmoquist ${i} ${'caf\u00e9 '.repeat(38_000)}`), '30')),
+  ];
+  const claude = (id, rest) => `{"uuid":"${id}","name":"TEST ONLY ${id}","created_at":"2024-03-10T08:30:00Z","chat_messages":[{"sender":"human","text":"velmoquist"${rest}}]}`;
+  const claudeChats = [
+    claude('names', `,"files":[${Array.from({ length: 300_000 }, (_, i) => `{"file_name":"f${i}"}`).join(',')}]`),
+    claude('blocks', `,"content":[${'{"type":"text"},'.repeat(480_000)}{"type":"text","text":"velmoquist"}]`),
+    claude('senders', `}${',{"sender":"human","text":""}'.repeat(270_000)},{"sender":"human"`),
+    claude('pasted', `,"attachments":[{"extracted_content":"${'caf\u00e9 '.repeat(1_300_000)}"}]`),
+  ];
+  const chatsArchive = join(root, 'chats.zip');
+  const claudeArchive = join(root, 'claude.zip');
+  await writeZipArchive(chatsArchive, [{ path: 'conversations.json', data: Buffer.from(`[${chats.join(',')}]`, 'utf8'), compression: 'store' }]);
+  await writeZipArchive(claudeArchive, [{ path: 'conversations.json', data: Buffer.from(`[${claudeChats.join(',')}]`, 'utf8'), compression: 'store' }]);
+  for (const [credential, flag, secret, base] of [['recovery', '--recovery-key-stdin', recoveryKey, homeRec], ['passphrase', '--passphrase-stdin', PASSPHRASE, homePass]]) {
+    const home = join(root, `home-chats-${credential}`);
+    cpSync(base, home, { recursive: true });
+    const cli = argv => {
+      const result = measureCliPeakRss([...argv, '--vault', home, flag, '--json'], { stdin: secret + '\n' });
+      assert.equal(result.status, 0, `${argv[0]} (chats, ${credential}) failed: ${result.stderr}`);
+      return result;
+    };
+    for (const [archive, source, count] of [[chatsArchive, 'chatgpt-chats', chats.length], [claudeArchive, 'claude-chats', claudeChats.length]]) {
+      const imported = cli(['import', archive, '--as', source]);
+      const { itemsAdded, itemsSkipped } = JSON.parse(imported.stdout);
+      assert.deepEqual([itemsAdded, itemsSkipped], [count, 0]);
+      results.push(checkMeasurement('import', credential, imported));
+    }
+    for (const id of ['long', 'wide', 'many', 'nodes', 'parts', 'names', 'blocks', 'senders', 'pasted']) {
+      const hits = JSON.parse(cli(['search', `"TEST ONLY ${id}"`, '--fts', '--limit', '5']).stdout).results;
+      const found = hits.find(item => item.title === `TEST ONLY ${id}`);
+      assert.ok(found, `the chat ${id} is found`);
+      const shown = cli(['show', found.itemId]);
+      assert.match(JSON.parse(shown.stdout).text, /You: velmoquist/u, id);
+      results.push(checkMeasurement('show', credential, shown));
+    }
+    results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
+  }
+
   // 4. index rebuild (passphrase, then recovery)
   const rebuildPass = measureCliPeakRss(['index', 'rebuild', '--vault', homePass, '--passphrase-stdin'], {
     stdin: PASSPHRASE + '\n',

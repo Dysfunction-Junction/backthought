@@ -1,9 +1,9 @@
 # BackThought
 
-> Status: the latest public release is **v0.2.0** (`Dysfunction-Junction/backthought`). Formerly working name "Foundry" (`D-26`).
+> Status: this is release **v0.3.0**. Downloads are on the [Releases page](https://github.com/Dysfunction-Junction/backthought/releases). Formerly working name "Foundry" (`D-26`).
 
 BackThought is an offline personal databank that runs on a computer you own. You point it at
-your data exports (starting with Google Takeout), it encrypts everything into an append-only,
+your data exports (Google Takeout, Facebook messages, ChatGPT and Claude chats, Markdown notes, or a file from your own converter), it encrypts everything into an append-only,
 hash-chained vault on your disk, seals a tamper-evident second copy onto an external drive
 you choose, and lets you search your own history locally. Nothing is uploaded anywhere, and
 nothing stays running in the background.
@@ -16,10 +16,11 @@ nothing stays running in the background.
 1. **Setup wizard (`backthought wizard`):** Loopback-only (`127.0.0.1`, random port, one-time
    token, exits when closed) six-step setup covering hardware check, vault location,
    passphrase + printable 14-group recovery key, second-copy drive, profiles/consent, and
-   first Takeout import. Every step has a command-line equivalent.
-2. **Guided Takeout import (`backthought import`):** Streams multi-part Google Takeout `.zip`
-   archives (Mail, Contacts, Calendar) without unpacking to disk, with idempotent re-import
-   and redaction-tombstone enforcement.
+   first import. Every step has a command-line equivalent.
+2. **Guided import (`backthought import`):** Streams `.zip` archives without unpacking to disk, with
+   idempotent re-import and redaction-tombstone enforcement: Google Takeout (Mail, Contacts,
+   Calendar, Chrome history; also in several parts), Facebook messages, ChatGPT and Claude chats, Markdown notes, and the documented
+   [records file](docs/USER_GUIDE.md#the-records-file) that any program can write.
 3. **Encrypted append-only vault (`FVR1` + `foundry-keyring/2`):** Per-profile and
    per-collection random keys, signed segment manifests, and an independent Python reference
    reader (`packages/vault/reference/reader.py`).

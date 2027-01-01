@@ -1,6 +1,6 @@
 // Run from the workspace root after building the CLI and its dependencies.
 import assert from 'node:assert/strict';
-import { copyFileSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 const rawArgs = process.argv.slice(2);
@@ -41,7 +41,7 @@ for (const file of allowed) {
   mkdirSync(dirname(destination), { recursive: true });
   if (file === 'package.json') {
     const manifest = {
-      name: 'backthought', version: '0.2.0', private: true, license: 'MIT',
+      name: 'backthought', version: '0.3.0', private: true, license: 'MIT',
       type: 'module', engines: { node: '24.x' }, os: ['win32', 'linux'], cpu: ['x64'],
       bin: { backthought: 'bin/backthought.mjs' }, dependencies, bundleDependencies: Object.keys(sources),
     };
@@ -83,4 +83,14 @@ for (const file of allowed) {
   }
   assert(lstatSync(source).isFile(), 'Expected a regular file: ' + resolve(source));
   copyFileSync(source, destination);
+}
+
+// A new source file that is missing from the allowlist would only fail when an installed app needs it: a whole command
+// then stops with an internal error. So every file that a staged file of this workspace imports must be staged too.
+for (const file of allowed) {
+  if (!/\.m?js$/u.test(file) || file.startsWith(`node_modules/${addon}/`)) continue;
+  const text = readFileSync(join(stage, file), 'utf8');
+  for (const [, specifier] of text.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/gu)) {
+    assert(existsSync(join(stage, dirname(file), specifier)), `packaging/npm/allowlist.txt: ${file} needs ${specifier}, which is not in the list`);
+  }
 }

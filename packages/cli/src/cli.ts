@@ -492,7 +492,8 @@ function runInWorker(
       workerData: { request, hooks, homeLockHeld, rekeyPublishedFlag: handle.rekeyPublishedFlag },
       transferList, stdin: false,
       // Bound V8 old-gen growth inside the worker on large-RAM hosts (e.g. 1 GiB import/rebuild on glibc).
-      resourceLimits: { maxOldGenerationSizeMb: 80 },
+      // The young part grows with the rate of allocation, up to 128 MiB, and never shrinks.
+      resourceLimits: { maxOldGenerationSizeMb: 80, maxYoungGenerationSizeMb: 12 },
     });
     handle.worker = worker;
     worker.on('message', message => {
@@ -600,6 +601,16 @@ export async function runCli(argv: readonly string[], options: RunOptions = {}):
     io.err(errorLine(mapped));
     return mapped.exit;
   }
+  if (run.importSource !== undefined) { // A-73: a wrong name is refused before any secret is asked for
+    const { IMPORT_SOURCES, importersFor } = await import('importers');
+    if (importersFor(run.importSource) === undefined) {
+      io.err(`BackThought can import from these sources:\n${IMPORT_SOURCES.map(source => `\n  --as ${source.id}: ${source.label}\n`
+        + source.steps.map((step, i) => `    ${i + 1}. ${step}\n`).join('') + `    Reads: ${source.files}.\n`).join('')}\n`);
+      const mapped = mapError(usage(`--as needs the name of a source: ${IMPORT_SOURCES.map(source => source.id).join(', ')}`));
+      io.err(errorLine(mapped));
+      return mapped.exit;
+    }
+  }
   let home: string;
   try {
     home = resolveHome(run.vault, env);
@@ -664,6 +675,7 @@ export async function runCli(argv: readonly string[], options: RunOptions = {}):
       rekeyCollection: run.rekeyCollection,
       importProfile: run.importProfile,
       importCollection: run.importCollection,
+      importSource: run.importSource,
       displayName: run.displayName,
       basis: run.basis,
       note: run.note,

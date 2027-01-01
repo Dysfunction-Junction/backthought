@@ -9,7 +9,7 @@ export type {
 } from './search.ts';
 export {
   assertKeyringNotOlder, authenticateCopyKeyring, openItemKeyLookup, readIndexGeneration, readProvenIndexGeneration, rebuildIndex, removeStatusScratch, rebuildIndexUnlessCurrent,
-  readIndexItem, searchIndex, timelineIndex, updateIndex,
+  readIndexItem, searchIndex, searchIndexShown, timelineIndex, timelineIndexShown, updateIndex,
 } from './store.ts';
 export type {
   AuthenticatedCopyKeyring, IndexGeneration, IndexItemKeyLookup, IndexItemRecord, IndexStoreOptions, ProvenIndexGeneration, RebuildResult, TombstoneSet,

@@ -69,7 +69,7 @@ class Page {
 
   /** The value of `code` (an expression, or a function with its arguments). */
   async js(code, ...args) {
-    const expression = typeof code === 'function' ? `(${code})(${args.map(arg => JSON.stringify(arg)).join(',')})` : code;
+    const expression = typeof code === 'function' ? `(${code})(${args.map(arg => JSON.stringify(arg) ?? 'undefined').join(',')})` : code;
     const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
     return result.value;
@@ -104,9 +104,9 @@ class Page {
 
   // ----- Answers that come late -----
 
-  /** Holds the next answer for `path` until `release(name)`. `answer` replaces what the server said. */
-  hold(path, name, answer) {
-    return this.js((path, name, answer) => {
+  /** Holds the next answer for `path` until `release(name)`. `answer` (and `status`) replaces what the server said. */
+  hold(path, name, answer, status = 200) {
+    return this.js((path, name, answer, status) => {
       window.held ??= {};
       window.sent ??= [];
       if (!window.realFetch) {
@@ -121,13 +121,13 @@ class Page {
           const body = entry.answer ?? await response.json();
           entry.here = true;
           await entry.wait;
-          return new Response(JSON.stringify(body), { status: entry.answer ? 200 : response.status });
+          return new Response(JSON.stringify(body), { status: entry.answer ? status : response.status });
         };
       }
       const entry = { path, answer };
       entry.wait = new Promise(done => { entry.release = done; });
       window.held[name] = entry;
-    }, path, name, answer);
+    }, path, name, answer, status);
   }
   waits(name) { return this.until(`window.held.${name}.here === true`, `the held answer ${name}`); }
   async release(name) {
@@ -165,6 +165,15 @@ class Page {
   async go(view) {
     await this.click(`[data-go=${view}]`);
     if (view === 'timeline') await this.until("!document.querySelector('#timeline-days .busy')", 'the timeline');
+  }
+  /** Choose where the file comes from, as the person does it, on the Import screen or in step 6 of the setup. */
+  source(id) {
+    return this.js(id => {
+      const select = document.getElementById('import-source');
+      select.value = id;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return select.value;
+    }, id);
   }
   async only(source) {
     await this.js(source => [...document.querySelectorAll('#sources button')].find(button => button.textContent === source).click(), source);

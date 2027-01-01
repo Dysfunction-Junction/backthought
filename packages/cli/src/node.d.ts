@@ -177,7 +177,7 @@ declare module 'node:worker_threads' {
       stdin?: boolean;
       stdout?: boolean;
       stderr?: boolean;
-      resourceLimits?: { maxOldGenerationSizeMb?: number };
+      resourceLimits?: { maxOldGenerationSizeMb?: number; maxYoungGenerationSizeMb?: number };
     });
     on(event: 'message', listener: (message: unknown) => void): this;
     on(event: 'error', listener: (error: Error) => void): this;

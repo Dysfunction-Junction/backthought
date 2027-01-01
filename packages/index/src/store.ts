@@ -21,7 +21,7 @@ import {
   validateVersion,
 } from './projection.ts';
 import type { ProjectionOptions, ProjectionResult } from './projection.ts';
-import { search, timeline } from './search.ts';
+import { hidesSensitive, search, timeline } from './search.ts';
 import type { SearchHit, SearchOptions, TimelineOptions, TimelinePage } from './search.ts';
 
 export interface IndexStoreOptions {
@@ -1228,6 +1228,16 @@ export function searchIndex(options: IndexStoreOptions, query: string, filters?:
 
 export function timelineIndex(options: IndexStoreOptions, filters?: TimelineOptions): TimelinePage {
   return readCurrent(options, db => timeline(db, filters));
+}
+
+/** A-76: `searchIndex`, and with `hideSensitive` also whether it left something out. One read of the index. */
+export function searchIndexShown(options: IndexStoreOptions, query: string, filters: SearchOptions = {}): { hits: SearchHit[]; hidden: boolean } {
+  return readCurrent(options, db => ({ hits: search(db, query, filters), hidden: filters.hideSensitive === true && hidesSensitive(db, filters, query) }));
+}
+
+/** A-76: `timelineIndex`, and with `hideSensitive` also whether these filters leave something out, on any page. */
+export function timelineIndexShown(options: IndexStoreOptions, filters: TimelineOptions = {}): TimelinePage & { hidden: boolean } {
+  return readCurrent(options, db => ({ ...timeline(db, filters), hidden: filters.hideSensitive === true && hidesSensitive(db, filters) }));
 }
 
 export interface IndexItemRecord {

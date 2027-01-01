@@ -11,7 +11,7 @@
  *   cloud-sync check), Step 3 (`init`, 4-group recovery confirm, restart `verify-recovery`, lost-key
  *   `vault rekey --all`), Step 4 (second copy check/init/schedule/skip), Step 5 (profiles & consent, masked),
  *   Step 6 (archive check, async import start/status/cancel/skip), and the app page (D-28 part B: `search`,
- *   `timeline`, `show`, `lock`, `status`). Every other path returns 404.
+ *   `timeline`, `show`, `lock`, `status`, and `vault/use` for another vault, A-74). Every other path returns 404.
  * - Secrets arrive only in POST bodies (raw body Buffer zeroed immediately after parsing), never in URLs, logs,
  *   pointer/settings/state files, or `/api/state`.
  * - At most ONE keyed child runs at a time (`409 busy`; the app's reads wait their turn instead); keyless status/check calls may overlap.
@@ -31,9 +31,10 @@ import { cloudSyncWarningText, detectCloudSync } from './cloud-sync.ts';
 import {
   SPEC9_BASIS_LABELS, SPEC9_CHILD_PROMPT_RULE, SPEC9_ERASURE_LIMIT, SPEC9_LEGAL_NOTICE,
   STEP4_FAT32_REFUSAL, STEP4_MODE_A_LABEL, STEP4_SAME_DISK_WARNING, STEP4_SKIP_WARNING,
-  STEP4_UNKNOWN_DISK_WARNING, STEP6_SHIPPED_PRODUCTS, STEP6_STALE_COPY_WARNING, STEP6_WALKTHROUGH,
+  STEP4_UNKNOWN_DISK_WARNING, STEP6_STALE_COPY_WARNING,
 } from './copy-text.ts';
-import { checkImportPath, validateRawImportPath } from './import-path.ts';
+import { checkImportPath, inspectNoSymlinkPath, validateRawImportPath } from './import-path.ts';
+import { checkOtherVault, overlaps, samePlace } from './other-vault.ts';
 import { DEFAULT_IDLE_WIPE_MS, PassphraseHolder } from './passphrase.ts';
 import {
   defaultHomePath, HomePointerError, inspectHomePointer, normalizeCandidateHomePath, writeHomePointer,
@@ -48,6 +49,14 @@ import type { ReadCommand } from './read-side.ts';
 
 export type CloseReason = 'closed' | 'heartbeat' | 'timeout' | 'interrupted';
 
+/** One row of the source table (A-73) as the pages show it. The CLI gives the table: this package imports no importer. */
+export interface ImportSourceText {
+  readonly id: string;
+  readonly label: string;
+  readonly steps: readonly string[];
+  readonly files: string;
+}
+
 export interface WizardOptions {
   /** Absolute path of the packaged CLI entry (`bin/foundry.mjs`); every child runs it with `process.execPath`. */
   cliEntry: string;
@@ -55,12 +64,16 @@ export interface WizardOptions {
   vault?: string;
   /** What `/` shows: always the setup, or (`backthought open`) the app once the setup is finished. Default: 'setup'. */
   page?: 'setup' | 'app';
+  /** What the pages offer to import. Default: nothing. */
+  importSources?: readonly ImportSourceText[];
   /** Environment for the children and pointer/cloud-sync checks. Default: `process.env`. */
   env?: Record<string, string | undefined>;
   /** Backstop when no request arrives for this long and no child runs. Default: 5 minutes. */
   heartbeatTimeoutMs?: number;
   /** Wipe the passphrase after this long without a user step action. Default: 15 minutes (W3). */
   idleWipeMs?: number;
+  /** TEST ONLY: how long the app page has to arrive after the setup page left for it (A-79). */
+  handoverMs?: number;
   /** After the close beacon, wait this long for the page to come back (a reload). Default: 3 seconds. */
   closeGraceMs?: number;
   /** The page's heartbeat interval; a page seen within twice this long keeps the wizard alive. Default: 30 seconds. */
@@ -88,6 +101,8 @@ export interface WizardHandle {
 }
 
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000;
+/** How long the app page has to arrive after the setup page left for it (A-79). */
+const DEFAULT_HANDOVER_MS = 10_000;
 export const DEFAULT_CLOSE_GRACE_MS = 3000;
 /** The page's heartbeat interval (`HEARTBEAT_MS` in `static/wizard.js`); a page is live for twice this long (R2). */
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -152,6 +167,9 @@ const JSON_POST_PATHS = new Set([
   '/api/lock',
   '/api/active',
   '/api/status',
+  '/api/vault/use',
+  '/api/open-app',
+  '/api/arrive',
 ]);
 
 /** The page and its files: same-origin, so the page's POSTs (the close beacon too) carry the real Origin (B1). */
@@ -314,7 +332,9 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   const env = options.env ?? process.env;
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
   const closeGraceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
+  const handoverMs = options.handoverMs ?? DEFAULT_HANDOVER_MS;
   const unlockBackoffBaseMs = options.unlockBackoffBaseMs ?? 500;
+  const importSources = options.importSources ?? [];
   const idleWipeMs = options.idleWipeMs ?? DEFAULT_IDLE_WIPE_MS;
   const linkUsedPage = options.page === 'app' ? APP_LINK_USED_PAGE : LINK_USED_PAGE;
   /** The one read (`search`, `timeline`, `show`) that runs now. */
@@ -324,8 +344,18 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
    * meanwhile, the request must not answer with content, hold a passphrase or start an import.
    */
   let lockCount = 0;
+  /**
+   * A-79: the setup page `from` goes to the app page, so its close does not lock. One app page can claim this, within
+   * `handoverMs`. Every lock, idle wipe and close of another page ends it.
+   */
+  let handover: { from: string; left: boolean; claimed: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
+  const endHandover = () => {
+    clearTimeout(handover?.timer);
+    handover = undefined;
+  };
   const passphrase = new PassphraseHolder(idleWipeMs, () => {
     lockCount++;
+    endHandover();
     void activeRead?.cancel().catch(() => {});
   });
   const children = new ChildRunner(options.cliEntry, env);
@@ -346,6 +376,27 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   let activeHome: string | undefined = explicitVault
     ?? (pointerState.status === 'valid' ? pointerState.home : undefined);
   if (activeHome !== undefined) cleanWizardTempFiles(activeHome);
+
+  /**
+   * A-74: the vault that was in use before the person started another one here. The saved home (the pointer) stays on it
+   * until the recovery key of the other vault is confirmed, so an unfinished setup never hides a working vault.
+   */
+  let earlierHome: string | undefined;
+  /** From the next start on, BackThought opens `home`. Writes nothing when that is so already. Throws a `HomePointerError`. */
+  const savePointer = (home: string, options: { replaceInvalidRegular?: boolean } = {}): void => {
+    const saved = inspectHomePointer(env);
+    if (saved.status !== 'valid' || saved.home !== home) writeHomePointer(home, env, process.platform, options);
+    pointerState = { status: 'valid', home };
+  };
+  /**
+   * The recovery key of `home` is confirmed, and its progress is saved. That order matters: the saved home must never
+   * name a vault that is not finished. When this throws, the person can confirm again, or open `home` later.
+   */
+  const rememberHome = (home: string): void => {
+    if (earlierHome === undefined) return;
+    if (!explicitOverride) savePointer(home);
+    earlierHome = undefined;
+  };
 
   let lastCheckTier: HardwareTier | undefined;
   let step1DoneInMemory = false;
@@ -542,6 +593,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       ok: true,
       explicitOverride,
       home: activeHome ?? null,
+      earlierHome: earlierHome ?? null,
       suggestedHome: activeHome ?? suggestedDefaultHome,
       pointer: pointerState.status === 'invalid'
         ? { status: 'invalid', reason: pointerState.reason, replaceable: pointerState.replaceable }
@@ -571,9 +623,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         spec9LegalNotice: SPEC9_LEGAL_NOTICE,
         spec9ErasureLimit: SPEC9_ERASURE_LIMIT,
         spec9ChildPromptRule: SPEC9_CHILD_PROMPT_RULE,
-        step6Walkthrough: STEP6_WALKTHROUGH,
-        step6Products: STEP6_SHIPPED_PRODUCTS,
       },
+      importSources,
     };
   };
 
@@ -662,6 +713,24 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       });
       return;
     }
+    const back = earlierHome !== undefined && samePlace(normalized, earlierHome);
+    if (earlierHome !== undefined && !back && overlaps(normalized, earlierHome)) {
+      sendJson(response, 200, { ok: false, error: 'A new vault cannot be inside your first vault, or around it. Choose another folder.' });
+      return;
+    }
+    // The vault in use now counts too, also while its recovery key is not confirmed. The same folder again is fine.
+    const leavesVault = !back && activeHome !== undefined && !samePlace(normalized, activeHome) && deriveWizardState(activeHome).vaultExists;
+    if (leavesVault && overlaps(normalized, activeHome!)) {
+      sendJson(response, 200, { ok: false, error: 'A new vault cannot be inside the vault you are using now, or around it. Choose another folder.' });
+      return;
+    }
+    if (leavesVault || (earlierHome !== undefined && !back)) {
+      const found = inspectNoSymlinkPath(normalized, process.platform); // a link could lead into one of these vaults
+      if (!found.ok && found.reason === 'symlink') {
+        sendJson(response, 200, { ok: false, error: 'This path goes through a link. Enter the real path of the folder.' });
+        return;
+      }
+    }
     const provider = detectCloudSync(normalized, env);
     if (provider !== null && payload.acknowledgeCloudSync !== true) {
       sendJson(response, 200, {
@@ -704,15 +773,13 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         ...(existing.progress.step4Skipped ? { step4Skipped: true } : {}),
         ...(existing.progress.step6Skipped ? { step6Skipped: true } : {}),
       });
-      if (!explicitOverride) {
-        writeHomePointer(normalized, env, process.platform, {
-          replaceInvalidRegular: payload.replaceInvalidPointer === true,
-        });
-        pointerState = { status: 'valid', home: normalized };
+      const usable = existing.vaultExists && existing.progress.recoveryKeyConfirmed;
+      if (!explicitOverride && (earlierHome === undefined || usable || back)) {
+        savePointer(normalized, { replaceInvalidRegular: payload.replaceInvalidPointer === true });
+        earlierHome = undefined;
       }
       if (activeHome !== normalized) {
-        passphrase.wipe();
-        unlockFailures = 0;
+        passphrase.wipe(); // `unlockFailures` stays (see `useVault`)
         rekeyOutcomeUnknown = false;
       }
       activeHome = normalized;
@@ -816,6 +883,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         ...(derived.progress.step4Skipped ? { step4Skipped: true } : {}),
         ...(derived.progress.step6Skipped ? { step6Skipped: true } : {}),
       });
+      rememberHome(activeHome);
     } catch {
       sendJson(response, 200, { ok: false, error: 'Could not save confirmation progress. Try confirming again.' });
       return;
@@ -853,10 +921,16 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       const body = isPlainObject(result.json) ? result.json : undefined;
       if (result.code === 0 && body?.ok === true && activeHome === targetHome) {
         const derived = deriveWizardState(targetHome);
-        writeWizardProgress(targetHome, Math.max(derived.progress.completedStep, 3), true, {
-          ...(derived.progress.step4Skipped ? { step4Skipped: true } : {}),
-          ...(derived.progress.step6Skipped ? { step6Skipped: true } : {}),
-        });
+        try {
+          writeWizardProgress(targetHome, Math.max(derived.progress.completedStep, 3), true, {
+            ...(derived.progress.step4Skipped ? { step4Skipped: true } : {}),
+            ...(derived.progress.step6Skipped ? { step6Skipped: true } : {}),
+          });
+          rememberHome(targetHome);
+        } catch {
+          sendJson(response, 200, { ok: false, error: 'Could not save confirmation progress. Try confirming again.' });
+          return;
+        }
         wipePendingRecovery();
         rekeyOutcomeUnknown = false;
         sendJson(response, 200, buildPublicState());
@@ -1044,6 +1118,101 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     } finally {
       keyedRunning = false;
     }
+  };
+
+  /** A-79: the setup page asks this right before it goes to `/app`. */
+  const offerHandover = (from: string, response: ServerResponse) => {
+    endHandover();
+    const ok = passphrase.has() && buildPublicState().stepsUnlocked && !isImportActive();
+    if (ok) {
+      passphrase.touch();
+      const timer = setTimeout(() => {
+        const unused = handover?.left === true && !handover.claimed;
+        handover = undefined;
+        if (unused) passphrase.wipe(); // the setup page is gone and no app page came
+      }, handoverMs).unref();
+      handover = { from, left: false, claimed: false, timer };
+    }
+    sendJson(response, 200, { ok });
+  };
+
+  /** A-79: every new app page asks this once. With a handover it gets the answer of an unlock, without the passphrase. */
+  const handleArrive = async (id: string, response: ServerResponse, lockedAt: number) => {
+    const refuse = () => sendJson(response, 200, { ok: false, code: 'no_handover' });
+    if (handover === undefined || handover.claimed || handover.from === id) return refuse();
+    handover.claimed = true;
+    /** Nobody gets in: the setup page is gone, so nothing may stay unlocked for it. */
+    const giveUp = () => {
+      if (lockCount === lockedAt) passphrase.wipe();
+      refuse();
+    };
+    // The setup can still be reading, for example the list of people. A second copy takes longer than a person waits.
+    const end = Date.now() + handoverMs;
+    while ((keyedRunning || verifyRunning) && !isImportActive() && !closing && lockCount === lockedAt && !response.destroyed
+      && Date.now() < end) await delayMs(READ_TURN_MS);
+    if (keyedRunning || verifyRunning || isImportActive() || response.destroyed) return giveUp();
+    if (!stillWanted(lockedAt, response)) return;
+    const secret = passphrase.copy();
+    if (secret === undefined || activeHome === undefined) return refuse();
+    keyedRunning = true;
+    try {
+      const result = await children.run({ command: 'profile list', vault: activeHome, secrets: [secret] });
+      const profiles = result.code === 0 ? projectMaskedProfiles(result.json) : undefined;
+      if (profiles === undefined || response.destroyed) return giveUp();
+      if (!stillWanted(lockedAt, response)) return;
+      sendJson(response, 200, { ok: true, profiles, state: buildPublicState() });
+    } finally {
+      keyedRunning = false;
+    }
+  };
+
+  /**
+   * "Use another vault" (A-74). `open`: a folder that holds a vault. `new`: an empty folder; the setup then makes the
+   * vault. `back`: from an unfinished one to the earlier vault. The vault in use is never written to, moved or deleted.
+   */
+  const useVault = (payload: Record<string, unknown>, response: ServerResponse) => {
+    const refuse = (error: string, extra = {}) => sendJson(response, 200, { ok: false, error, ...extra });
+    const { mode } = payload;
+    if (mode !== 'open' && mode !== 'new' && mode !== 'back') return refuse('Choose what to do with the folder.');
+    if (explicitOverride) return refuse('BackThought was started for one folder only. Close it and open it the usual way to use another vault.');
+    const current = activeHome;
+    if (current === undefined) return refuse('Finish the setup of your first vault.');
+    if (keyedRunning || verifyRunning || checkRunning || isImportActive()) {
+      sendJson(response, 409, { ok: false, code: 'busy', error: 'BackThought is still working, for example on an import. Wait for it to finish, then try again.' });
+      return;
+    }
+    let home = earlierHome;
+    if (mode !== 'back') {
+      const checked = checkOtherVault(mode, payload.path, current, earlierHome);
+      if ('error' in checked) return refuse(checked.error);
+      home = checked.home;
+      const provider = detectCloudSync(home, env);
+      if (provider !== null && payload.acknowledgeCloudSync !== true) return refuse(cloudSyncWarningText(provider), { needsCloudAck: true });
+    }
+    if (home === undefined) return refuse('There is no other vault to go back to.');
+    try {
+      if (mode === 'new') {
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+        writeSettings(home, lastCheckTier ?? deriveWizardState(current).settings?.tier ?? null);
+        writeWizardProgress(home, 2, false);
+      }
+      cleanWizardTempFiles(home);
+      const first = earlierHome ?? current;
+      if (deriveWizardState(home).stepsUnlocked) {
+        savePointer(home);
+        earlierHome = undefined;
+      } else earlierHome = home === first ? undefined : first;
+    } catch (error) {
+      return refuse(error instanceof HomePointerError ? error.message : 'BackThought cannot write to that folder. Choose another one.');
+    }
+    // Nothing of the vault that was in use stays in memory.
+    passphrase.wipe();
+    wipePendingRecovery();
+    // `unlockFailures` stays: otherwise a change to another vault and back would end the waiting time.
+    rekeyOutcomeUnknown = false;
+    activeImport = undefined;
+    activeHome = home;
+    sendJson(response, 200, { ok: true, home, setup: !deriveWizardState(home).stepsUnlocked });
   };
 
   /** Step 4: keyless status of second copies & reminder schedule. */
@@ -1499,6 +1668,12 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     const profile = rawProfile as ProfileKind;
+    // The page always names a source. Without one the command recognises the sources with exact paths, as before.
+    const source = payload.source === undefined ? undefined : importSources.find(each => each.id === payload.source)?.id;
+    if (payload.source !== undefined && source === undefined) {
+      sendJson(response, 400, { ok: false, error: 'Choose where the file comes from.' });
+      return;
+    }
     const passBuf = requirePassphrase(response);
     if (passBuf === undefined) return;
 
@@ -1510,6 +1685,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         vault: home,
         path: checked.path,
         profile,
+        ...(source !== undefined ? { source } : {}),
         secrets: [passBuf],
       });
     } catch (error) {
@@ -1747,7 +1923,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
     if (path === '/api/close') {
       pages.set(id, { closed: true, seen: Date.now() });
-      passphrase.wipe();
+      if (handover?.from === id && !handover.left) handover.left = true; // it goes to the app page (A-79)
+      else passphrase.wipe();
       wipePendingRecovery();
       send(response, 204, 'text/plain; charset=utf-8', '');
       if (!livePageSeen() && !children.hasProtectedRunning) {
@@ -1796,6 +1973,16 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       case '/api/unlock':
         await afterRead();
         if (stillWanted(lockedAt, response)) await handleUnlock(jsonPayload, response, lockedAt);
+        return;
+      case '/api/open-app':
+        offerHandover(id, response);
+        return;
+      case '/api/arrive':
+        await handleArrive(id, response, lockedAt);
+        return;
+      case '/api/vault/use':
+        await afterRead();
+        useVault(jsonPayload, response);
         return;
       case '/api/step/1':
         await stepOne(response);

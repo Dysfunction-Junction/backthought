@@ -53,10 +53,12 @@ export async function runWizardCommand(run: WizardRun, io: CommandIo,
   let handle: Awaited<ReturnType<typeof wizard.startWizard>>;
   try {
     wizard = await import('foundry-wizard');
+    const { IMPORT_SOURCES } = await import('importers');
     const explicitVault = run.vault ?? (env.BACKTHOUGHT_HOME ? env.BACKTHOUGHT_HOME : undefined);
     handle = await wizard.startWizard({
       cliEntry: cliEntry(),
       page: run.page,
+      importSources: IMPORT_SOURCES.map(({ id, label, steps, files }) => ({ id, label, steps, files })),
       ...(explicitVault !== undefined ? { vault: explicitVault } : {}),
       env: { ...env },
       wallClockMs: run.timeoutSeconds * 1000,

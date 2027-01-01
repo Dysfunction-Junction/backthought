@@ -24,6 +24,7 @@ declare module 'node:buffer' {
     concat(values: readonly Uint8Array[], totalLength?: number): Buffer;
     isBuffer(value: unknown): value is Buffer;
   };
+  export function isUtf8(input: Uint8Array): boolean;
 }
 
 declare module 'node:crypto' {
@@ -179,4 +180,9 @@ declare module 'node:zlib' {
   export function createDeflateRaw(options?: ZlibOptions): ZlibTransform;
   export function deflateRawSync(buf: Uint8Array, options?: ZlibOptions): Buffer;
   export function crc32(data: Uint8Array | string, value?: number): number;
+}
+
+declare class TextDecoder {
+  constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean });
+  decode(input?: Uint8Array): string;
 }

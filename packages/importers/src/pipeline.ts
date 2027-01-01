@@ -40,6 +40,8 @@ import { computeBlobId, deriveCollectionIdKey, loadExistingItemKeys, tombstoneDi
 import type { ReadVaultRecordFn } from './vault-state.js';
 import { MAIL_SOURCE_ID } from './importers/mail.js';
 
+/** A-72: every error is counted, but only this many are kept: a file can hold millions of bad lines. */
+export const MAX_REPORTED_ITEM_ERRORS = 1000;
 const DEFAULT_BATCH_MAX_ITEMS = 16;
 const DEFAULT_BATCH_MAX_BYTES = 4 * 1024 * 1024;
 
@@ -324,6 +326,7 @@ async function runImportArchive(options: ImportArchiveOptions): Promise<ImportRe
 
   const countsBySource: Record<string, SourceImportCounts> = {};
   const itemErrors: ItemErrorInfo[] = [];
+  const itemErrorCounts: ImportResult['itemErrorCounts'] = {};
   let totalItemsImported = 0;
   let totalItemsSkipped = 0;
   let totalItemsErrored = 0;
@@ -359,7 +362,8 @@ async function runImportArchive(options: ImportArchiveOptions): Promise<ImportRe
     counts.itemsErrored++;
     totalItemsSkipped++;
     totalItemsErrored++;
-    itemErrors.push(err);
+    itemErrorCounts[err.code] = (itemErrorCounts[err.code] ?? 0) + 1;
+    if (itemErrors.length < MAX_REPORTED_ITEM_ERRORS) itemErrors.push(err);
     options.onItemError?.(err);
   };
 
@@ -664,6 +668,7 @@ async function runImportArchive(options: ImportArchiveOptions): Promise<ImportRe
     countsBySource,
     unrecognisedEntries,
     itemErrors,
+    itemErrorCounts,
     totalItemsImported,
     totalItemsSkipped,
     totalItemsErrored,

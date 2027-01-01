@@ -97,8 +97,11 @@ test('ruling 5b: the launcher checks the platform before the program loads (fake
 test('location rule: --vault, then BACKTHOUGHT_HOME, then <home>/BackThought', () => {
   assert.equal(resolveHome('somewhere', { BACKTHOUGHT_HOME: 'other' }), resolve('somewhere'));
   assert.equal(resolveHome(undefined, { BACKTHOUGHT_HOME: 'other' }), resolve('other'));
-  assert.equal(resolveHome(undefined, { BACKTHOUGHT_HOME: '' }), join(homedir(), 'BackThought'));
-  assert.equal(resolveHome(undefined, {}), join(homedir(), 'BackThought'));
+  // An installed BackThought can have a pointer file on this computer: look for it in a folder that does not exist.
+  const none = resolve('no-such-folder');
+  const noPointer = { LOCALAPPDATA: none, XDG_CONFIG_HOME: none };
+  assert.equal(resolveHome(undefined, { ...noPointer, BACKTHOUGHT_HOME: '' }), join(homedir(), 'BackThought'));
+  assert.equal(resolveHome(undefined, noPointer), join(homedir(), 'BackThought'));
   // BACKTHOUGHT_HOME is not a secret-looking name: the guard accepts it.
   assert.equal(parse(['vault', 'verify'], { BACKTHOUGHT_HOME: 'x' }).command, 'vault verify');
 });
@@ -108,9 +111,9 @@ test('commands, default timeouts, --timeout bounds and filters', () => {
     'init': 120,
     'vault reset-passphrase': 120,
     'vault rekey': 21600,
-    'search': 120,
-    'timeline': 120,
-    'show': 120,
+    'search': 21600,
+    'timeline': 21600,
+    'show': 21600,
     'profile add': 120,
     'profile list': 120,
     'consent record': 120,
@@ -182,6 +185,8 @@ test('commands, default timeouts, --timeout bounds and filters', () => {
   assert.equal(pol.targetCollection, 'child/google-takeout/mail/2024');
   assert.equal(pol.childPrompts, false);
 
+  assert.equal(parse(['import', 'a.zip']).importSource, undefined);
+  assert.equal(parse(['import', 'a.zip', '--as', 'backthought-records']).importSource, 'backthought-records');
   const imp = parse(['import', 'archive.zip', '--profile', 'partner', '--collection', 'partner/custom/2024']);
   assert.equal(imp.importProfile, 'partner');
   assert.equal(imp.importCollection, 'partner/custom/2024');
@@ -192,7 +197,7 @@ test('commands, default timeouts, --timeout bounds and filters', () => {
   }
   const search = parse(['search', 'hello world', '--from', '2024-01-01', '--until', '2025-01-01', '--source', 's',
     '--profile', 'me', '--collection', 'c', '--tier', 'public', '--limit', '5', '--json', '--recovery-key-stdin']);
-  assert.deepEqual(search.filters, { from: '2024-01-01', until: '2025-01-01', source: 's', profile: 'me', collection: 'c', tier: 'public', limit: 5 });
+  assert.deepEqual(search.filters, { from: '2024-01-01', until: '2025-01-01', source: ['s'], profile: 'me', collection: 'c', tier: 'public', limit: 5 });
   assert.equal(search.query, 'hello world');
   assert.equal(search.json, true);
   assert.equal(search.recoveryKeyStdin, true);
@@ -340,14 +345,15 @@ test('lock: exclusive, BUSY names the holder, stale lock of a dead process is re
 });
 
 test('import summary counts every item once (design 4a.3 step 5) and names are sliced by 4,096', () => {
-  const result = (imported, skipped, errored, errors = [], missing = []) => ({
+  const result = (imported, skipped, errored, errors = [], missing = [], deferred = 0) => ({
     partsCount: 2, parts: ['p1', 'p2'], countsBySource: {}, unrecognisedEntries: ['x'], itemErrors: errors,
-    totalItemsImported: imported, totalItemsSkipped: skipped, totalItemsErrored: errored, totalItemsDeferred: 0,
+    itemErrorCounts: errors.length ? { ITEM_TOO_LARGE: errors.length } : {},
+    totalItemsImported: imported, totalItemsSkipped: skipped, totalItemsErrored: errored, totalItemsDeferred: deferred,
     missingCollections: missing, totalBlobsWritten: 0, totalBlobsDeduplicated: 0, totalEventsWritten: 0, totalBytesStored: 0,
   });
   const tooLarge = { code: 'ITEM_TOO_LARGE' };
   // Run A: 3 imported, 2 already present, 1 error, 4 deferred. Run B: 4 imported, 5 skipped (3 from A + 2 present), 1 error.
-  const summary = summarise(result(3, 3, 1, [tooLarge], ['c']), result(4, 6, 1, [tooLarge]), 2);
+  const summary = summarise(result(3, 3, 1, [tooLarge], ['c'], 4), result(4, 6, 1, [tooLarge]), 2);
   assert.equal(summary.itemsAdded, 7);
   assert.equal(summary.itemsAlreadyPresent, 2);
   assert.equal(summary.itemsSkipped, 1);

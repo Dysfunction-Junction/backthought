@@ -26,7 +26,18 @@ export interface ResolveSensitivityItem {
 export type ItemErrorCode =
   | 'ITEM_TOO_LARGE'
   | 'VCARD_NESTED_BEGIN'
-  | 'VCARD_UNFINISHED';
+  | 'VCARD_UNFINISHED'
+  /** A-72, one line of a records file: longer than 8 MiB, not one JSON object in UTF-8, or a field that breaks a rule. */
+  | 'RECORD_TOO_LONG'
+  | 'RECORD_NOT_JSON'
+  | 'RECORD_BAD_FIELD'
+  /** A-77, a file with one long list: it has no such list, it is damaged, or one entry is too long or no JSON in UTF-8. */
+  | 'LIST_MISSING'
+  | 'LIST_BROKEN'
+  | 'ENTRY_TOO_LONG'
+  | 'ENTRY_NOT_JSON'
+  /** A-80: an entry that is JSON, but no chat of the chosen app. */
+  | 'ENTRY_OTHER_KIND';
 
 /** Structured record of a single skipped or malformed item encountered during import. */
 export interface ItemErrorInfo {
@@ -224,7 +235,9 @@ export interface ImportResult {
   parts: string[];
   countsBySource: Record<string, SourceImportCounts>;
   unrecognisedEntries: string[];
+  /** The first `MAX_REPORTED_ITEM_ERRORS` errors. A damaged file can have millions; `itemErrorCounts` counts them all. */
   itemErrors: ItemErrorInfo[];
+  itemErrorCounts: Partial<Record<ItemErrorCode, number>>;
   totalItemsImported: number;
   totalItemsSkipped: number;
   totalItemsErrored: number;
