@@ -140,6 +140,12 @@ mark { background: rgba(99, 102, 241, 0.42); color: #fff; border-radius: 4px; pa
 .actions { display: flex; gap: 8px; margin-top: 10px; }
 #import-result { display: grid; gap: 12px; justify-items: start; }
 #import-summary { width: 100%; }
+#drop, #drop-on, .drop-files { display: grid; gap: 12px; }
+#drop .actions { flex-wrap: wrap; margin-top: 0; }
+#drop .error:empty, #drop-state:empty, .drop-files:empty { display: none; }
+#drop-path { overflow-wrap: anywhere; user-select: all; font-size: 14px; font-weight: 600; }
+.drop-files { list-style: none; color: var(--text-body); font-size: 13.5px; overflow-wrap: anywhere; }
+.drop-files strong { display: block; unicode-bidi: isolate; }
 
 /* With the reader beside the list, "Back to the list" is a keyboard shortcut: it shows when it has the focus. */
 @media (min-width: 821px) {

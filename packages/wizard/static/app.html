@@ -120,6 +120,24 @@
               <dl id="import-summary" class="numbers" hidden></dl>
               <button type="button" id="import-see" class="secondary" hidden>See it in the timeline</button>
             </div>
+            <section id="drop" class="card" aria-labelledby="drop-title">
+              <h2 id="drop-title">Drop folder</h2>
+              <p class="hint">Files you or another program save here are imported while BackThought is open and unlocked.</p>
+              <div id="drop-on" hidden>
+                <p id="drop-path"></p>
+                <p id="drop-state" class="hint" role="status"></p>
+                <ul id="drop-files" class="drop-files"></ul>
+                <p class="help">Everything here is saved as yours. For another person's data, use the form above.</p>
+                <p class="help">Files in this folder are not encrypted, also after the import. BackThought never deletes them.</p>
+              </div>
+              <p id="drop-error" class="error" role="alert"></p>
+              <label id="drop-cloud" class="check" hidden><input type="checkbox" id="drop-cloud-ok"> <span>Use this folder anyway</span></label>
+              <div class="actions">
+                <button type="button" id="drop-look" class="secondary" hidden>Look now</button>
+                <button type="button" id="drop-stop" class="secondary" hidden>Stop import</button>
+                <button type="button" id="drop-switch" class="secondary" disabled>Turn on</button>
+              </div>
+            </section>
           </div>
           <div class="card">
             <h2>How to get the file</h2>

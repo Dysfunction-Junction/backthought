@@ -8,6 +8,7 @@ import {
 import { createSession, plainError } from './app-session.js';
 
 const IMPORT_POLL_MS = 1000;
+const DROP_POLL_MS = 3000;
 const $ = id => document.getElementById(id);
 const narrow = window.matchMedia('(max-width: 820px)');
 
@@ -32,6 +33,14 @@ let polling = null;
 let pollAgain = false;
 let pollRun = 0;
 let starting = false;
+/** The drop folder (A-81) as the last answer had it, and the number of the last question. */
+let drop = null;
+let dropRun = 0;
+let dropTimer;
+/** What an automatic import refused, to ask again when it ends; and whether the timeline misses what it added. */
+let searchWaits = false;
+let timelineWaits = null;
+let timelineOld = false;
 /** The source table (A-73), as the server gives it. */
 let importSources = [];
 /** Views whose list a new search or filter changed: the open item closes if the list does not hold it. */
@@ -73,8 +82,9 @@ function clearContent() {
   listScroll = 0;
   timeline = newTimeline();
   for (const id of ['search-status', 'search-results', 'timeline-status', 'timeline-days', 'undated-items', 'reader', 'import-profile',
-    'import-state', 'import-note', 'import-summary']) $(id).replaceChildren();
-  for (const id of ['undated', 'timeline-more', 'import-result', 'search-hidden', 'timeline-hidden']) $(id).hidden = true;
+    'import-state', 'import-note', 'import-summary', 'drop-path', 'drop-state', 'drop-files', 'drop-error']) $(id).replaceChildren();
+  for (const id of ['undated', 'timeline-more', 'import-result', 'search-hidden', 'timeline-hidden', 'drop-on', 'drop-cloud', 'drop-look', 'drop-stop'])
+    $(id).hidden = true;
   $('shell').classList.remove('reading');
   $('import-form').reset();
   showSource();
@@ -86,6 +96,12 @@ function clearContent() {
   stopPolling();
   starting = false;
   importWarnings = '';
+  dropRun++;
+  clearTimeout(dropTimer);
+  drop = timelineWaits = null;
+  searchWaits = timelineOld = false;
+  $('drop-cloud-ok').checked = false;
+  $('drop-switch').disabled = true;
   changed.clear();
 }
 
@@ -183,6 +199,7 @@ function openShell(result) {
   renderResults();
   show('search');
   box.focus();
+  void askDrop();
 }
 
 /** Grows with each start, change and close of the panel: an answer from before is about another vault. */
@@ -255,6 +272,7 @@ function show(next) {
   $('import-view').hidden = next !== 'import';
   $('sources').hidden = $('hide-sensitive').hidden = next === 'import';
   $('shell').classList.remove('reading');
+  if (next === 'timeline' && timelineOld) timeline = newTimeline();
   if (next === 'timeline' && !timeline.loaded) void loadTimeline();
   if (next === 'import') void pollImport();
   closeReaderIfGone();
@@ -365,8 +383,9 @@ function searchAgain() {
   if (found) void search(found.query);
 }
 
-async function search(query = box.words()) {
+async function search(query = box.words(), auto = false) {
   const run = ++searchRun;
+  searchWaits = false;
   changed.add('search');
   $('search-hidden').hidden = true;
   if (!query) {
@@ -384,9 +403,10 @@ async function search(query = box.words()) {
   }
   $('search-status').textContent = '';
   $('search-results').replaceChildren(createBusy('Searching...'));
-  const result = await session.search({ query, newest: order.value() === 'date', ...only(), ...dayRange(dates.value()) });
+  const result = await session.search({ query, newest: order.value() === 'date', ...only(), ...dayRange(dates.value()) }, auto);
   if (run !== searchRun || result.ignore) return;
   if (!result.ok) {
+    searchWaits = result.dropFolder === true;
     $('search-results').replaceChildren(createMessage(result.code === 'importing' ? 'Import running' : 'The search did not work', result.error));
     return;
   }
@@ -430,9 +450,10 @@ function renderResults() {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** Load the first or the next page: of the days, or (`undated`) of the items without a date. One at a time. */
-async function loadTimeline(undated = false) {
+async function loadTimeline(undated = false, auto = false) {
   const state = timeline;
   if (state.loading) return;
+  timelineWaits = null;
   const first = !state.loaded;
   const before = undated ? state.undatedNext : state.next;
   state.loading = undated ? 'undated' : 'days';
@@ -443,12 +464,14 @@ async function loadTimeline(undated = false) {
     $('undated-items').replaceChildren();
     $('timeline-days').replaceChildren(createBusy('Loading...'));
   }
+  if (first) timelineOld = false;
   renderTimelineButtons();
-  const result = await session.timeline({ ...only(), ...(before ? { before } : {}), ...(undated ? { undated: true } : {}) });
+  const result = await session.timeline({ ...only(), ...(before ? { before } : {}), ...(undated ? { undated: true } : {}) }, auto);
   if (state !== timeline) return; // another filter, or locked: the view and its buttons belong to a newer list
   state.loading = null;
   renderTimelineButtons();
   if (!result.ok) {
+    if (result.dropFolder) timelineWaits = { undated };
     const text = result.ignore ? 'Choose Timeline to try again.' : result.error;
     if (first) {
       state.loaded = false; // the next visit loads again
@@ -469,7 +492,7 @@ async function loadTimeline(undated = false) {
   renderTimeline();
   closeReaderIfGone();
   // The pressed button moved down or went away: go on at the first new item.
-  if (!first) [...document.querySelectorAll('#timeline-view .entry')].find(entry => entry.dataset.item === result.items[0]?.itemId)?.focus();
+  if (!first && !auto) [...document.querySelectorAll('#timeline-view .entry')].find(entry => entry.dataset.item === result.items[0]?.itemId)?.focus();
 }
 
 /** Both buttons follow the current list, never an older answer. */
@@ -569,7 +592,8 @@ function pollImport() {
       pollAgain = false;
       const result = await session.importStatus();
       if (run !== pollRun) return;
-      if (result.ok) showImport(result.job);
+      // An import from the drop folder has its own card.
+      if (result.ok) showImport(result.job?.dropFolder ? result.earlierJob ?? null : result.job);
       else keepAsking(); // no answer this time, also not to the first question: the import may well be running
     } while (pollAgain && run === pollRun);
     if (run === pollRun) polling = null;
@@ -584,7 +608,7 @@ function keepAsking() {
 
 function showImport(job) {
   const active = job !== null && ['running', 'cancelling', 'finalizing'].includes(job.state);
-  $('import-start').disabled = active;
+  $('import-start').disabled = active || dropBusy();
   $('import-cancel').hidden = !active || job.state !== 'running';
   if (job === null) {
     if (importTimer !== undefined) $('import-result').hidden = true; // it said that an import is running
@@ -626,6 +650,77 @@ function showImport(job) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The drop folder (A-81)
+// ---------------------------------------------------------------------------------------------------------------------
+
+const dropBusy = () => drop?.current != null;
+const files = (count, one, many) => (count === 0 ? [] : [count === 1 ? `1 ${one}` : `${count.toLocaleString()} ${many}`]);
+
+/** Ask for the state, or do a step of the person, whose answer holds the state too. Only the answer to the last question counts. */
+async function askDrop(step = session.drop) {
+  const run = ++dropRun;
+  clearTimeout(dropTimer);
+  const result = await step();
+  if (run !== dropRun) return;
+  $('drop-switch').disabled = false;
+  if (result.ok) showDrop(result, step !== session.drop);
+  else if (result.error) {
+    $('drop-error').textContent = plainError(result.error, 'Try again.');
+    $('drop-cloud').hidden = !result.needsCloudAck;
+  }
+  dropTimer = setTimeout(() => { void askDrop(); }, DROP_POLL_MS);
+}
+
+function dropLine({ current, paused, waiting, otherFiles }) {
+  if (current !== null) return `Importing ${current}... Search and Timeline work again when it is finished.`;
+  const line = [...files(waiting, 'file waits to be imported.', 'files wait to be imported.'),
+    ...files(otherFiles, 'other file is not a .zip file.', 'other files are not .zip files.')].join(' ');
+  return paused === null ? line || 'No new files.' : `Paused. ${plainError(paused)} To go on, choose Look now. ${line}`.trim();
+}
+
+function dropResult({ result, added, present, skipped, erased, reason, note, at }) {
+  const text = result !== 'imported' ? [result === 'refused' ? 'Not imported.' : 'Not finished.', plainError(reason, '')]
+    : [`Imported: ${[`${added.toLocaleString()} added`, `${present.toLocaleString()} already there`, `${skipped.toLocaleString()} skipped`,
+      ...(erased > 0 ? [`${erased.toLocaleString()} refused, because you erased them before`] : [])].join(', ')}.`];
+  return [new Date(at).toLocaleTimeString([], { timeStyle: 'short' }), ...text, note ?? ''].filter(Boolean).join(' ');
+}
+
+function dropFile(name, text) {
+  const row = document.createElement('li');
+  row.append(Object.assign(document.createElement('strong'), { textContent: name }), text);
+  return row;
+}
+
+function showDrop(state, step) {
+  const before = drop;
+  const isNew = JSON.stringify(state) !== JSON.stringify(before);
+  drop = state;
+  // Without a change nothing is drawn again, so a selection in the path stays.
+  if (isNew) {
+    $('drop-on').hidden = $('drop-look').hidden = !state.on;
+    $('drop-stop').hidden = !state.on || state.jobId === null;
+    $('drop-switch').textContent = state.on ? 'Turn off' : 'Turn on';
+    if ($('drop-path').textContent !== state.path) $('drop-path').textContent = state.path;
+    const line = state.problem === null ? dropLine(state) : '';
+    if ($('drop-state').textContent !== line) $('drop-state').textContent = line;
+    $('drop-files').replaceChildren(...state.heldFiles.map(({ name, reason }) => dropFile(name, reason)),
+      ...state.results.map(result => dropFile(result.name, dropResult(result))));
+  }
+  if (isNew || step) {
+    $('drop-cloud').hidden = true;
+    $('drop-cloud-ok').checked = false;
+    const error = state.on ? [state.problem, state.cloudWarning].filter(Boolean).join(' ') : '';
+    if ($('drop-error').textContent !== error) $('drop-error').textContent = error;
+  }
+  if (importTimer === undefined && !starting) $('import-start').disabled = dropBusy();
+  if (dropBusy()) return;
+  if (before !== null && (before.current !== null || before.results[0]?.at !== state.results[0]?.at)) timelineOld = true;
+  // What the import refused comes by itself now, without the focus and without counting as use.
+  if (searchWaits && found) void search(found.query, true);
+  if (timelineWaits) void loadTimeline(timelineWaits.undated, true);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 
 const rangeRow = document.createElement('div');
 rangeRow.className = 'tools';
@@ -656,6 +751,9 @@ $('hide-sensitive').addEventListener('click', () => {
 $('import-form').addEventListener('submit', event => { void startImport(event); });
 $('import-cancel').addEventListener('click', () => { void session.cancelImport(importJob).then(result => { if (!result.ignore) void pollImport(); }); });
 $('import-see').addEventListener('click', () => show('timeline'));
+$('drop-switch').addEventListener('click', () => { void askDrop(() => session.setDrop(!drop?.on, $('drop-cloud-ok').checked)); });
+$('drop-look').addEventListener('click', () => { void askDrop(session.lookNow); });
+$('drop-stop').addEventListener('click', () => { void askDrop(() => session.cancelImport(drop?.jobId).then(session.drop)); });
 $('reader').addEventListener('keydown', event => { if (event.key === 'Escape') leaveReader(); });
 window.addEventListener('popstate', showList);
 history.scrollRestoration = 'manual'; // `showList` puts the list back where it was
