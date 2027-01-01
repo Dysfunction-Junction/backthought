@@ -28,6 +28,8 @@ function instantAt(bytes: Buffer, span: JsonSpan | undefined): string | undefine
   return seconds === undefined ? undefined : instantOf(seconds * 1000);
 }
 
+const MAX_NODE_ID_CHARS = 200;
+
 interface Head extends ChatHead {
   readonly mapping: JsonSpan;
   readonly current: string;
@@ -44,7 +46,7 @@ function headOf(bytes: Buffer): Head | undefined {
     ...(started !== undefined ? { started } : {}),
     ...(changed !== undefined ? { changed } : {}),
     mapping: spans.mapping,
-    current: shortText(bytes, spans.current_node),
+    current: shortText(bytes, spans.current_node, MAX_NODE_ID_CHARS),
   };
 }
 
@@ -59,7 +61,7 @@ function* clean(texts: Iterable<string>): Generator<string> {
   for (const piece of texts) {
     const text = kept + piece;
     const open = text.lastIndexOf('\ue200');
-    const end = open !== -1 && text.length - open <= 2_100 && !text.includes('\ue201', open) ? open : text.length;
+    const end = open !== -1 && text.length - open <= 4_100 && !text.includes('\ue201', open) ? open : text.length;
     kept = text.slice(end);
     yield withoutMarks(text.slice(0, end));
   }
@@ -108,8 +110,6 @@ function messageOf(bytes: Buffer, span: JsonSpan): ChatMessage | undefined {
   };
 }
 
-const MAX_NODE_ID_CHARS = 200;
-
 function* messagesOf(bytes: Buffer, { mapping, current }: Head): Generator<ChatMessage> {
   const nodes = new Map<string | number, { parent: string; message?: JsonSpan }>();
   for (const [name, node] of objectEntries(bytes, mapping)!) {
@@ -135,8 +135,7 @@ function* messagesOf(bytes: Buffer, { mapping, current }: Head): Generator<ChatM
   others.sort((a, b) => (a.time < b.time ? -1 : Number(a.time > b.time)));
   for (const { span } of others) {
     const message = messageOf(bytes, span);
-    // Without a shown branch these are the whole chat.
-    if (message !== undefined) yield shown.length > 0 ? { ...message, heading: '[Other versions of messages in this chat]' } : message;
+    if (message !== undefined) yield { ...message, heading: '[Other versions of messages in this chat]' };
   }
 }
 

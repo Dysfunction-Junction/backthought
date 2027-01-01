@@ -108,8 +108,9 @@ test('ChatGPT: other versions are sorted by time, a mark over two pieces is remo
 
 test('a chat that lost its messages gets a path of its own, so that it cannot replace the one that has them', async () => {
   const blank = [gpt([]), gpt([['1', null, said('system', null, 'x')], ['2', '1', said('user', null, ' ')]])];
-  assert.deepEqual((await split(chatgptImporter, file(blank))).items.map(item => item.path), ['empty/aaaa-1', 'empty/aaaa-1']);
-  const none = [claude([]), claude([turn('human', [{ type: 'text', text: '' }]), turn('assistant', [{ type: 'thinking', thinking: 'x' }])])];
+  blank.push(gpt([['1', null, said('user', null, { content_type: 'multimodal_text', parts: [{ content_type: 'image_asset_pointer' }] }, { metadata: { attachments: [{ name: 'a.png' }] } })]]));
+  assert.deepEqual((await split(chatgptImporter, file(blank))).items.map(item => item.path), Array(3).fill('empty/aaaa-1'));
+  const none = [claude([]), claude([turn('human', [{ type: 'text', text: '' }]), turn('assistant', [{ type: 'thinking', thinking: 'x' }], { text: 'flattened thought', files: [{ file_name: 'a.png' }] })])];
   assert.deepEqual((await split(claudeImporter, file(none))).items.map(item => item.path), ['empty/bbbb-2', 'empty/bbbb-2']);
 });
 
@@ -117,6 +118,8 @@ test('ChatGPT: odd trees end, and lose no message', async () => {
   const talk = [['1', '2', said('user', null, 'one')], ['2', '1', said('assistant', null, 'two')], ['3', 'gone', said('user', null, 'three')]];
   const text = async more => (await split(chatgptImporter, file([gpt(talk, more)]))).items[0].text.split('\n\n').slice(1);
   assert.deepEqual(await text({ current_node: '2' }), ['You: one', 'ChatGPT: two', '[Other versions of messages in this chat]', 'You: three'], 'a circle');
+  const hidden = gpt([...talk, ['4', null, said('system', null, 'x')]], { current_node: '4' });
+  assert.deepEqual((await split(chatgptImporter, file([hidden]))).items[0].text.split('\n\n').slice(1), ['You: one', 'ChatGPT: two', 'You: three'], 'nothing to see in the shown branch');
   for (const current_node of [null, 'nowhere', undefined, 5]) assert.deepEqual(await text({ current_node }), ['You: one', 'ChatGPT: two', 'You: three'], 'no shown branch');
   const { items } = await split(chatgptImporter, file([gpt([]), gpt([['1', null, 5], ['2', '1', { author: 'x', content: [] }], ['3', '2', said('user', 'x', { parts: 'no list' })]], { title: ' ', create_time: null, update_time: null, conversation_id: 'b' })]));
   assert.deepEqual(items.map(item => item.text), ['Title: Tile colours\nDate: 2024-03-10T08:30:00Z\nApp: ChatGPT\nLast change: 2024-03-11 09:00\nTimes: UTC', 'Title: ChatGPT chat without a name\nApp: ChatGPT']);
@@ -135,7 +138,7 @@ test('Claude: what was said and written is the text; thoughts and tool results a
       { type: 'tool_use', name: 'artifacts', input: { command: 'create', title: 'Garden.md', content: '# Beans' } }, { type: 'tool_use', name: 'web_search', input: { query: 'beans' } },
       { type: 'tool_result', content: [{ type: 'text', text: 'a whole web page' }] }, { type: 'text', text: 'Enjoy.' },
     ]),
-    turn('human', undefined, { text: 'From an older export' }), turn('human', [{ type: 'text', text: null }], { text: 'Blank block' }), turn('assistant', [{ type: 'thinking', thinking: 'x' }], { text: 'flattened thought' }), turn('human', [], { text: '' }), turn('other', [{ type: 'text', text: 'nobody' }]), null, 5,
+    turn('human', undefined, { text: 'From an older export' }), turn('human', [{ type: 'text', text: null }, { type: 'something_new' }], { text: 'Blank block' }), turn('assistant', [{ type: 'thinking', thinking: 'x' }], { text: 'flattened thought' }), turn('human', [], { text: '' }), turn('other', [{ type: 'text', text: 'nobody' }]), null, 5,
   ]);
   const raw = JSON.stringify(chat);
   const { items: [item], errors } = await split(claudeImporter, file(`[\n${raw}\n]\n`, 'data-2024/conversations.json', 13));

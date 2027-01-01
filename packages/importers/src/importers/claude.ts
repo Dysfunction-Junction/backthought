@@ -37,6 +37,11 @@ function headOf(bytes: Buffer): Head | undefined {
 
 const elements = (bytes: Buffer, span: JsonSpan | undefined): Iterable<JsonSpan> => (span && arrayElements(bytes, span)) ?? [];
 
+/** Blocks that the field `text` of the message can repeat or stand in for, and that are no part of the talk as such. */
+const NOT_SAID = /thinking|tool/u;
+/** Files with the same name are named once, as far as this many names go. */
+const MAX_NAMES = 1_000;
+
 /**
  * The parts of one message. What Claude thought and what a tool sent back are in the stored chat, and are not shown or
  * searched. What Claude wrote with a tool (a document, a file of code) is a part of the answer.
@@ -56,7 +61,7 @@ function* partsOf(bytes: Buffer, span: JsonSpan): Generator<Iterable<string>> {
       yield pieces(bytes, inner.text);
       continue;
     }
-    blocks = true;
+    if (NOT_SAID.test(type)) blocks = true;
     if (type === 'tool_use') {
       const written = fieldsAt(bytes, inner.input, ['title', 'path', 'content', 'file_text', 'new_str']);
       const made = [written.content, written.file_text, written.new_str].filter(part => part !== undefined && bytes[part.start] === 0x22);
@@ -75,7 +80,7 @@ function* partsOf(bytes: Buffer, span: JsonSpan): Generator<Iterable<string>> {
       const name = cutLine(shortText(bytes, inner.file_name), 300);
       if (name && !names.has(name)) yield [`[file: ${name}]`];
       else if (!name && inner.extracted_content !== undefined) yield ['[pasted text]'];
-      names.add(name);
+      if (names.size < MAX_NAMES) names.add(name);
       yield pieces(bytes, inner.extracted_content);
     }
   }

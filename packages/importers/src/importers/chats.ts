@@ -54,9 +54,9 @@ export function pieces(bytes: Buffer, span: JsonSpan | undefined): Iterable<stri
 export interface ChatMessage {
   readonly who: string;
   readonly time?: string;
-  /** The parts of the message: each starts on its own line. */
+  /** The parts of the message: each starts on its own line. A plain array is a label that stands for something, such as `[picture]`. */
   readonly parts: Iterable<Iterable<string>>;
-  /** A line above the first message with text that has this heading. */
+  /** A line above the first message with this heading, when other messages stand before it. */
   readonly heading?: string;
 }
 
@@ -65,7 +65,7 @@ export function* chatBody(messages: Iterable<ChatMessage>): Generator<string> {
   let gap = '';
   let above: string | undefined;
   for (const { who, time, parts, heading } of messages) {
-    let before = `${gap}${heading === undefined || heading === above ? '' : `${heading}\n\n`}${time === undefined ? '' : `${time.slice(0, 10)} ${time.slice(11, 16)} `}${who}: `;
+    let before = `${gap}${heading === undefined || heading === above || gap === '' ? '' : `${heading}\n\n`}${time === undefined ? '' : `${time.slice(0, 10)} ${time.slice(11, 16)} `}${who}: `;
     for (const part of parts) {
       let blank = true;
       for (const piece of part) {
@@ -100,13 +100,24 @@ export function describeChat(app: string, head: ChatHead, body: Iterable<string>
   });
 }
 
+/** True when a message has words. Labels do not count. */
+function hasWords(messages: Iterable<ChatMessage>): boolean {
+  for (const { parts } of messages) {
+    for (const part of parts) {
+      if (Array.isArray(part)) continue;
+      for (const piece of part) if (piece.trim()) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * The path of a chat, which decides what it replaces (A-78). A chat without any text has a path of its own: an export
+ * The path of a chat, which decides what it replaces (A-78). A chat without any words has a path of its own: an export
  * that lost the messages of a chat must not hide the version that has them.
  */
-function pathOf(head: ChatHead, bytes: Buffer, hasText: boolean): string {
+function pathOf(head: ChatHead, bytes: Buffer, words: boolean): string {
   if (!ID.test(head.id)) return `no-id/${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}`;
-  return hasText ? head.id : `empty/${head.id}`;
+  return words ? head.id : `empty/${head.id}`;
 }
 
 /** `headOf`: undefined when the entry is no chat of this app. `messagesOf`: its messages, read only as far as they are asked for. */
@@ -123,7 +134,7 @@ export function chatImporter<Head extends ChatHead>(
           refuse('ENTRY_OTHER_KIND', `The entry is no chat from ${app}.`);
           continue;
         }
-        const path = pathOf(head, bytes, chatBody(messagesOf(bytes, head)).next().done !== true);
+        const path = pathOf(head, bytes, hasWords(messagesOf(bytes, head)));
         const stream = ownedCopyStream(Buffer.from(bytes)); // the bytes belong to the archive
         let resumed = false;
         try {
