@@ -34,7 +34,14 @@ test('root runtime check enforces the codec dependency fields and Node pin', t =
   repo.write(codec, pinned);
   // P-5a (A-59): the wizard package is checked too, like facts-ledger: no runtime dependency, the Node pin.
   const wizard = 'packages/wizard/package.json';
+  // A-82: and the fetcher of a connected account.
+  const connect = 'packages/connect/package.json';
+  repo.write(connect, { ...pinned, dependencies: { sample: '1.0.0' } });
   repo.write(wizard, pinned);
+  const connectDependency = repo.run();
+  assert.equal(connectDependency.status, 1);
+  assert.match(connectDependency.stderr, /connect:.*runtime dependencies are forbidden \(dependencies\)/u);
+  repo.write(connect, pinned);
   assert.equal(repo.run().status, 0);
   repo.write(wizard, { ...pinned, dependencies: { sample: '1.0.0' } });
   const wizardDependency = repo.run();
