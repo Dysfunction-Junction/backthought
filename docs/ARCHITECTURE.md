@@ -50,6 +50,7 @@ One repository, one workspace. Runtime target: Node.js 24 LTS or newer (pinned i
 | `packages/profiles` | Profiles, collections, consent, sensitivity rules | `vault` |
 | `packages/cli` | The `foundry` command | all of the above |
 | `packages/wizard` | Loopback web UI, the setup and the app page (D-28): static assets plus a server that lives only while open (zero runtime deps; spawns `foundry` CLI per A-59) | Nothing in this repo: it runs the `cli` as a child process, and `cli` starts it (A-59) |
+| `packages/connect` | The only part that reaches other computers (D-29, A-82): signs in to an online account and writes what changed to a zip file. Node built-ins only. Nothing starts it yet | Nothing in this repo, and nothing here may load it: it runs as a process of its own, without the vault or the key |
 
 Dependency policy: `vault` and `facts-ledger` have zero runtime npm dependencies. Every
 other runtime dependency needs a line in `docs/DEPENDENCIES.md` (name, license, why it
@@ -755,6 +756,8 @@ interface Deriver {
   streaming. Memory stays flat regardless of mbox size. Each stored message keeps its
   leading `From ` separator line (and the event records `body.mbox_separator`), so
   concatenating stored messages reproduces the original file byte for byte.
+- **Connected account.** The zip that `packages/connect` writes has one line for each event and contact, and one file for
+  each mail (`backthought-account/v1/`). The importer reads it like any other file, without a network (A-82).
 - **Lists and chats.** Web history, Facebook messages and the chats of ChatGPT and Claude stand in JSON files that can
   have hundreds of megabytes. `json-list.ts` reads such a list as a stream and holds one entry. Visits and messages are
   grouped by day or month (A-77); a chat with an AI app is one item under its own id, so a later export gives a new
