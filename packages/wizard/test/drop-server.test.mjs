@@ -397,7 +397,8 @@ it('no import begins while the recovery key is checked', async t => {
   void check.then(() => { checking = false; });
   await until(() => h.server.children.running === 1, 'the check');
   await put(h.folder, 'a.zip', [record('a', 'Lantern')]);
-  for (; checking; await sleep(5)) assert.equal(h.server.children.hasProtectedRunning, false, 'no import beside the check');
+  // Two at once, and not "an import runs": one may begin after the check ended, before its answer is here.
+  for (; checking; await sleep(5)) assert.ok(h.server.children.running < 2, 'no import beside the check');
   await gone(h, 'a.zip');
 });
 
