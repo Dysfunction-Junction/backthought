@@ -1,8 +1,13 @@
 // A-82: what one run fetches, and where the next one goes on. Everything is made up and stays on 127.0.0.1.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fetchAccount } from '../dist/fetch.js';
+import { NetworkWall } from '../dist/network.js';
+import { Session } from '../dist/session.js';
 import { shortHash } from '../dist/values.js';
+import { ZipWriter } from '../dist/zip-writer.js';
 import { address } from './fake-google.mjs';
 import { account, fakeGoogle, lines, unzip } from './helpers.mjs';
 
@@ -236,4 +241,41 @@ test('at most one mail is in memory: the largest one, and many together', async 
   t.diagnostic(`peak ${Math.round(empty)} MiB without mail, ${Math.round(many)} MiB with 9 mails of 5 MiB, ${Math.round(largest)} MiB with one of 48 MiB`);
   // The answer with the largest mail has 64 MiB. It is there twice for a moment: as it arrives, and as one piece.
   assert.ok(many < 260 && largest < 300);
+});
+
+test('a mail whose text breaks off, or that is another one than asked for, leaves no trace in the file', async t => {
+  const { google, me } = await filled(t);
+  const good = Buffer.alloc(300_000, 'filling text ').toString('base64url');
+  google.fault(/messages\/a1$/u, { body: { id: 'a1', labelIds: [], raw: `${good}!!!!` } });
+  google.fault(/messages\/a2$/u, { body: { id: 'a3', labelIds: [], raw: good } });
+  const { file, sources } = ok(await me.fetchOnce());
+  assert.deepEqual(mailsOf(await unzip(join(me.folder, file))), ['a3']);
+  assert.ok(readFileSync(join(me.folder, file)).length < 10_000, 'the dropped bytes are cut off');
+  assert.deepEqual(sources.mail.position.later, { a1: 1, a2: 1 });
+  me.save({ done: { sources } });
+  assert.equal(ok(await me.fetchOnce()).sources.mail.counts.written, 2, 'the next run tries them again');
+});
+
+test('an id in a saved position that is no id starts again and is never asked for', async t => {
+  const { google, me } = await filled(t);
+  me.save(await me.fetchOnce());
+  me.kept.positions.mail.pending = ['../../x'];
+  assert.equal(ok(await me.fetchOnce()).sources.mail.counts.written, 3);
+  assert.equal(google.requests(/\.\./u).length, 0);
+});
+
+test('a file that cannot be written stops the whole run, and a finished file is never replaced', async t => {
+  const { google, me } = await filled(t);
+  const network = new NetworkWall({ port: google.port });
+  t.after(() => network.close());
+  const session = new Session(network, google.client, me.id, 'plumword-refresh-0', () => {});
+  await assert.rejects(fetchAccount(session, { account: me.id, folder: join(me.folder, 'gone'), positions: {} }), error => error.code === 'FILE');
+
+  writeFileSync(join(me.folder, 'same.zip'), 'finished');
+  const zip = new ZipWriter(me.folder, 'same');
+  zip.begin('a');
+  zip.end();
+  assert.throws(() => zip.finish(), error => error.code === 'FILE');
+  zip.abort();
+  assert.equal(readFileSync(join(me.folder, 'same.zip'), 'utf8'), 'finished');
 });
