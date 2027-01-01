@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { writeZipArchive } from 'importers/fixtures';
-import { startWizard, writeHomePointer, writeWizardProgress } from '../dist/index.js';
+import { DropFolder, startWizard, writeHomePointer, writeWizardProgress } from '../dist/index.js';
 import { DEMO_PASSPHRASE, makeDemoVault } from '../../cli/test/fixtures/demo-vault.mjs';
 import { makeWritableTree } from '../../cli/test/helpers.mjs';
 
@@ -426,6 +426,40 @@ it('a step that an automatic import refuses says why', async t => {
     [409, 'busy', 'Files from the drop folder are being imported. Wait until that is finished, then try again.']);
   await h.post('/api/lock');
   assert.doesNotMatch(JSON.stringify((await h.post('/api/unlock', { passphrase: DEMO_PASSPHRASE })).json), /drop folder/u);
+});
+
+it('a drop folder that becomes a link after the last look: the import does not start', async t => {
+  const h = await open(t);
+  const away = `${h.folder}-away`;
+  const { run } = DropFolder.prototype;
+  t.mock.method(DropFolder.prototype, 'run', function (mayStart) {
+    return run.call(this, () => {
+      if (!mayStart()) return false;
+      renameSync(h.folder, away);
+      symlinkSync(away, h.folder, 'junction');
+      return true;
+    });
+  });
+  await put(h.folder, 'a.zip', [record('a', 'Lantern')]);
+  await until(() => existsSync(away), 'the link');
+  await none(h);
+  assert.deepEqual([(await h.job()).job, (await h.drop()).paused, existsSync(join(away, 'a.zip'))], [null, 'The import could not start.', true]);
+});
+
+it('the result of a manual import does not go along to another vault', async t => {
+  const h = await open(t, { saved: true, on: false });
+  await h.post('/api/import', { path: join(dir, 'later.zip'), profile: 'me' });
+  await until(async () => (await h.job()).job.state === 'succeeded', 'the manual import');
+  const other = join(h.home, '..', 'other');
+  cpSync(join(dir, 'vault'), other, { recursive: true });
+  await h.post('/api/lock');
+  const moved = await until(async () => { const { json } = await h.post('/api/vault/use', { mode: 'open', path: other, acknowledgeCloudSync: true }); return json.code !== 'busy' && json; }, 'the other vault');
+  assert.equal(moved.ok, true, moved.error);
+  h.unlock();
+  assert.equal((await h.post('/api/drop/set', { on: true })).json.ok, true);
+  await put(`${other}-drop`, 'a.zip', [record('a', 'Lantern')]);
+  const { job, earlierJob } = await until(async () => { const all = await h.job(); return all.job?.state === 'succeeded' && all; }, 'the automatic import');
+  assert.deepEqual([job.dropFolder, earlierJob], [true, undefined]);
 });
 
 it('another vault does not take the files, and knows nothing of them', async t => {

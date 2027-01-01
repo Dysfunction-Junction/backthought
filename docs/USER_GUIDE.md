@@ -220,11 +220,13 @@ while BackThought is open and unlocked. Nothing runs when it is closed.
   no record could be read, moves to `Not imported`, and the page shows why. BackThought never deletes a file there, and the files are not encrypted. Delete
   them yourself when you do not need them any more.
 - Everything in the folder is saved as your own data.
-- If your export has more than one part, do not save it here: put all parts in one folder and use the form. Parts that are
-  here together stay where they are. But a part 1 that arrives alone is imported, because an export with only one part has the
+- If your export has more than one part, do not save it here: put all parts in one folder, and choose part 1 in
+  the form. Parts that are here together stay where they are. But a part 1 that arrives alone is imported, because an export with only one part has the
   same name. It is then in `Imported`, and the page says so when a later part of a Takeout export arrives.
 - A file that cannot be opened, for example because another program uses it, waits. After 2 minutes BackThought goes on with
   the newer files and tries this one again at each look.
+- A file that changes while it is imported is imported again when it stays the same. If that happens three times in a row, the
+  page says so.
 - If something else goes wrong, for example a full disk, the file stays and BackThought pauses. It goes on when you unlock
   it the next time or choose **Look now**. **Stop import** pauses it too.
 - The folder can hold at most 1,000 files and folders at its top level. With more, BackThought imports nothing from it.
@@ -438,9 +440,13 @@ second-copy drive so old keys are replaced there too.
 - **Encrypted index failed to load (`[ADDON]`):** Run `backthought check` to see if
   your OS/architecture matches the bundle (Windows x64 or Linux x86_64 with
   glibc 2.35+).
-- **The search index is damaged (`[INDEX_DAMAGED]`):** Close BackThought. Rename the folder `index` in the BackThought
+- **The search index is damaged (`[INDEX_DAMAGED]`):** Close BackThought everywhere. Rename the folder `index` in the BackThought
   folder, for example to `index-old`. Then run `backthought index rebuild`. It makes a new index from your
   vault. When search works again, delete `index-old`: it is an old copy, and a later erasure does not reach it.
+- **A lock file is damaged (`[FILE]`, and the message names a file that ends in `.lock.sqlite`):** Close BackThought
+  everywhere. Then delete only the file that the message names, and try again. BackThought makes a new one. The file is in
+  the folder `vault` of the BackThought folder, in `vault/keyring`, or in the folder of the second copy. Be careful in
+  `vault/keyring`: the file `keyring.json` there holds your keys. Without it, nobody can open your vault.
 - **Vault busy (`[BUSY]`):** Only one heavy BackThought command runs on a vault at
   a time. Wait for the active command or wizard step to finish.
 - **Rollback or tamper warning on a second copy:** Stop immediately. Do not

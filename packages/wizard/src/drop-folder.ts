@@ -19,6 +19,8 @@ const MAX_ENTRIES = 1000;
 const MAX_RESULTS = 20;
 const MAX_SHOWN_NAME = 80;
 const MAX_TRIES = 3;
+/** After so many failed imports in a row during which the file changed, the page says so. */
+const MAX_CHANGES = 3;
 /** A zip without its end can still be on its way. Also how long a file that cannot be opened stops the newer ones. */
 const YOUNG_MS = 2 * 60_000;
 /** Less free space than this can itself be the reason of a failure. */
@@ -44,9 +46,10 @@ export const MACHINE_CODES: ReadonlySet<string> = new Set([
   'ADDON', 'FORMAT', 'CONFIG', 'EXTENSION', 'PLAIN_POLICY', 'PROJECTION', 'KEYRING_OLDER',
 ]);
 
-const PART_OF_SET = 'Part of a larger export. Use the form on this page for it.';
-const PART_ONE_DONE = 'Part 1 of this export was imported already, and is in Imported. To import the rest, put all parts in one folder '
-  + 'and use the form on this page.';
+const USE_FORM = 'put all parts in one folder and choose part 1 in the form on this page.';
+const PART_OF_SET = `Part of a larger export. To import it, ${USE_FORM}`;
+const PART_ONE_DONE = 'Part 1 of this export was imported already, and is in Imported. To import the rest, '
+  + USE_FORM;
 const IN_USE = 'Another program is using this file, or BackThought may not read it.';
 const NOT_REAL_FILE = 'This is a link, not a real file. BackThought leaves it alone.';
 const BAD_NAME = 'BackThought cannot use this file name. Give the file another name.';
@@ -54,6 +57,7 @@ const NOT_KNOWN = 'BackThought does not know this file. If it is a ChatGPT or Cl
 const NOT_READABLE = 'No record in this file could be read.';
 const NO_RESULT = 'The import ended without a result.';
 const CHANGED = 'The file changed meanwhile. BackThought imports it again.';
+const KEEPS_CHANGING = 'This file keeps changing. BackThought tries again when it stays the same.';
 const NOT_MOVED = 'BackThought could not move this file to its subfolder, so it stays here and is not imported again now. '
   + 'Another program may be using it.';
 export const DROP_STOPPED = 'You stopped the import.';
@@ -194,6 +198,8 @@ export class DropFolder {
   #paused: string | undefined;
   #current: string | undefined;
   #running = false;
+  /** For each name: how many imports in a row failed while the file changed. */
+  readonly #changes = new Map<string, number>();
   #results: DropResult[] = [];
 
   constructor(home: string, host: DropHost) {
@@ -265,7 +271,9 @@ export class DropFolder {
         }
         if (result === undefined) return;
         // No waiting from here to the end of the move: when the page is closed, the server ends right after the import.
+        const changes = this.#changes.get(next.name);
         this.#finish(next, result);
+        if (this.#changes.get(next.name) === changes) this.#changes.delete(next.name); // it ended in another way
         next = this.#look();
       }
     } catch {
@@ -445,9 +453,18 @@ export class DropFolder {
     return stamp !== undefined && sameStamp(stamp, file.stamp);
   }
 
+  /** Nothing is known of the new file yet, so there is no pause; one line for the person, not one for each round. */
+  #changed(name: string): void {
+    if (this.#stamp(name) === undefined) return;
+    const changes = (this.#changes.get(name) ?? 0) + 1;
+    this.#changes.set(name, changes);
+    if (changes === MAX_CHANGES) this.#report(name, 'failed', { reason: KEEPS_CHANGING });
+  }
+
   #refuse(file: DroppedFile, reason: string): void {
     const note = this.#move(file, 'Not imported');
-    if (note !== CHANGED) this.#report(file.name, 'refused', { reason, ...(note === undefined ? {} : { note }) });
+    if (note === CHANGED) this.#changed(file.name);
+    else this.#report(file.name, 'refused', { reason, ...(note === undefined ? {} : { note }) });
   }
 
   #finish(started: DroppedFile, result: ChildResult): void {
@@ -466,7 +483,7 @@ export class DropFolder {
     const message = code === undefined ? NO_RESULT : clean(result.errorLine);
     if (code !== 'AUTH') {
       // The failure is about a file that is not there any more, or that is now a part of a larger export.
-      if (!this.#isSame(started)) return;
+      if (!this.#isSame(started)) return this.#changed(name);
       this.#look();
       if (this.#held.has(name)) return;
     }

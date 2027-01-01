@@ -131,7 +131,7 @@ it('parts of a larger export are held and do not stop the others; a number alone
   await h.settle();
   assert.deepEqual(h.asked, ['Set-4.zip', 'export-20270101.zip', 'export-20270102.zip', 'notes-2.zip', 'takeout-x-001.zip']);
   assert.deepEqual(held(h).sort(), [['set-1.zip', SET], ['set-3.zip', SET], ['takeout-20270101T000000Z-002.zip', SET]]);
-  assert.equal(h.state().heldFiles[0].reason, 'Part of a larger export. Use the form on this page for it.');
+  assert.equal(h.state().heldFiles[0].reason, 'Part of a larger export. To import it, put all parts in one folder and choose part 1 in the form on this page.');
 });
 
 it('`partOf` answers as the importers do', () => {
@@ -158,8 +158,8 @@ it('a late part of a Takeout export says that part 1 is imported already; a part
   h.put('takeout-y-002.zip');
   await h.settle();
   assert.deepEqual(Object.fromEntries(h.state().heldFiles.map(({ name, reason }) => [name, reason])), {
-    'takeout-x-002.zip': 'Part 1 of this export was imported already, and is in Imported. To import the rest, put all parts in one folder and use the form on this page.',
-    'takeout-y-002.zip': 'Part of a larger export. Use the form on this page for it.',
+    'takeout-x-002.zip': 'Part 1 of this export was imported already, and is in Imported. To import the rest, put all parts in one folder and choose part 1 in the form on this page.',
+    'takeout-y-002.zip': 'Part of a larger export. To import it, put all parts in one folder and choose part 1 in the form on this page.',
   });
 });
 
@@ -180,7 +180,7 @@ it('a file that changed, went away or became a part while its import failed: no 
   await h.settle();
   assert.deepEqual([h.asked.slice(-3), h.files('Imported'), h.files(), h.state().paused],
     [['b.zip', 'takeout-c-001.zip', 'd.zip'], ['a.zip', 'd.zip'], ['takeout-c-001.zip', 'takeout-c-002.zip'], null]);
-  assert.equal(h.state().results.some(({ result }) => result === 'failed'), false);
+  assert.deepEqual(h.state().results.filter(({ result }) => result === 'failed').map(({ name }) => name), ['a.zip'], 'one line for the file that kept changing');
 });
 
 it('a file that cannot be opened starts no import; after 2 minutes the newer ones go on, and it is tried again', async t => {
@@ -197,6 +197,35 @@ it('a file that cannot be opened starts no import; after 2 minutes the newer one
   readable(h.path('a.zip'), true);
   await h.look();
   assert.deepEqual([h.asked, h.state().held], [['b.zip', 'a.zip'], 0]);
+});
+
+it('a file that changes during every failed import: one line after the third time in a row, no pause, and a new count after another end', async t => {
+  let changes = true;
+  const h = folder(t, { 'a.zip': () => { if (!changes) return read(); h.put('a.zip', HOUR - h.asked.length, 'newer'); return fails(h.asked.length % 2 ? 'IO' : 'CRC_MISMATCH'); } });
+  const lines = () => h.state().results.filter(({ reason }) => reason === 'This file keeps changing. BackThought tries again when it stays the same.').length;
+  h.put('a.zip');
+  const seen = [];
+  const rounds = async count => { for (let i = 0; i < count; i++) { await h.settle(); seen.push(lines()); assert.equal(h.state().paused, null); } };
+  await rounds(7);
+  assert.deepEqual([h.asked.length, seen, h.state().results.length], [7, [0, 0, 1, 1, 1, 1, 1], 1]);
+  changes = false;
+  await h.settle();
+  assert.deepEqual(h.files('Imported'), ['a.zip']);
+  changes = true;
+  h.put('a.zip');
+  seen.length = 0;
+  await rounds(4);
+  assert.deepEqual(seen, [1, 1, 2, 2]);
+});
+
+it('a drop folder that became a link during the import: nothing is made or moved through the link', async t => {
+  for (const answer of [read(), fails('CRC_MISMATCH')]) {
+    const h = folder(t, { 'a.zip': () => { renameSync(h.drop.path, join(h.dir, 'away')); symlinkSync(join(h.dir, 'away'), h.drop.path, 'junction'); return answer; } });
+    h.put('a.zip');
+    await h.settle();
+    assert.deepEqual([h.asked, readdirSync(join(h.dir, 'away'))], [['a.zip'], ['a.zip']]);
+    assert.match(h.state().problem, /through a link/u);
+  }
 });
 
 it('a file that the person took away during its import is imported, without a word about a next time', async t => {

@@ -251,13 +251,17 @@ const SQLITE_RESULTS: Readonly<Record<number, string>> = {
  * it cannot repair them; without the folder it makes a new index from the vault. Other results stay unknown errors.
  */
 function mapDatabaseError(error: unknown): MappedError | undefined {
-  const { lockFile } = (error ?? {}) as { lockFile?: unknown };
+  const { lockFile, lockInCopy } = (error ?? {}) as { lockFile?: unknown; lockInCopy?: unknown };
   switch (sqliteResult(error)) {
     case 'CORRUPT': case 'NOTADB':
       if (typeof lockFile === 'string') {
-        return { code: 'FILE', message: `the lock file \`${lockFile}\` of the vault or of its second copy is damaged; it holds no data: delete it and try again`, exit: 2 };
+        const ofKeyring = lockFile.startsWith('keyring.json');
+        const folder = lockInCopy === true ? 'the folder of the second copy'
+          : ofKeyring ? 'the folder `keyring` of the vault' : 'the folder `vault` in the BackThought folder';
+        return { code: 'FILE', message: `the lock file \`${lockFile}\` in ${folder} is damaged; it holds no data; close BackThought `
+          + `everywhere, then delete only this file${ofKeyring ? ', never `keyring.json`, which holds your keys' : ''}, and try again`, exit: 2 };
       }
-      return { code: 'INDEX_DAMAGED', message: 'the search index is damaged; rename the folder `index` in the '
+      return { code: 'INDEX_DAMAGED', message: 'the search index is damaged; close BackThought everywhere, rename the folder `index` in the '
         + 'BackThought folder, then run `backthought index rebuild`', exit: 2 };
     case 'BUSY': case 'LOCKED':
       return { code: 'BUSY', message: 'another program is using the vault or the search index; try again later', exit: 2 };
