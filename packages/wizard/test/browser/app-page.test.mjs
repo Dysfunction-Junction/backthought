@@ -205,7 +205,7 @@ test('keyboard: Tab goes through the three columns in order, Enter opens, Escape
   await page.search('bread');
   await page.js("document.querySelector('[data-go=search]').focus()");
   const order = ['Search'];
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 25; i++) {
     await page.tab();
     order.push(await page.js(() => {
       const node = document.activeElement;
@@ -661,6 +661,30 @@ test('import: the source is chosen by hand, shows its steps, and goes to the com
   await page.click('#lock');
   assert.equal(await page.js("document.getElementById('import-source').value + document.getElementById('import-steps').textContent"), '');
   assertQuiet(page);
+});
+
+test('A-80: a chat is found under "AI chats", and the chats of the wrong app are refused with the reason', async t => {
+  const { page } = await unlocked(t);
+  const zip = join(dir, 'chats.zip');
+  await writeZipArchive(zip, [{ path: 'conversations.json', data: Buffer.from(JSON.stringify([{ uuid: 'c-1', name: 'Fence repair', created_at: '2025-03-04T10:00:00Z',
+    chat_messages: [{ sender: 'human', text: 'How do I fix a <b>thornwick</b> fence?' }, { sender: 'assistant', text: 'Replace the post.' }] }])) }]);
+  const load = async source => {
+    await page.go('import');
+    await page.source(source);
+    await page.js("document.getElementById('import-path').value = ''; document.getElementById('import-path').focus()");
+    await page.type(zip);
+    await page.click('#import-start');
+    await page.until("document.getElementById('import-state').textContent === 'Import finished'", 'the import');
+  };
+  await load('chatgpt-chats');
+  assert.match(await page.text('#import-note'), /comes from another app/u);
+  await load('claude-chats');
+  await page.until("!/another app/u.test(document.getElementById('import-note').textContent)", 'the second import');
+  await page.go('timeline');
+  await page.only('AI chats');
+  assert.deepEqual(await page.titles(), ['Fence repair']);
+  await page.openItem('Fence repair');
+  assert.match(await page.text('#reader'), /You: How do I fix a <b>thornwick<\/b> fence\?[^]*Claude: Replace the post\./u);
 });
 
 test('sensitive records are hidden until the person shows them, and hidden again after a lock', async t => {

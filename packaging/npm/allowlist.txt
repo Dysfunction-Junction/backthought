@@ -95,7 +95,10 @@ node_modules/importers/dist/archive/zip-reader.js
 node_modules/importers/dist/defaults.js
 node_modules/importers/dist/describe.js
 node_modules/importers/dist/importers/calendar.js
+node_modules/importers/dist/importers/chatgpt.js
+node_modules/importers/dist/importers/chats.js
 node_modules/importers/dist/importers/chrome.js
+node_modules/importers/dist/importers/claude.js
 node_modules/importers/dist/importers/contacts.js
 node_modules/importers/dist/importers/content-line.js
 node_modules/importers/dist/importers/errors.js
