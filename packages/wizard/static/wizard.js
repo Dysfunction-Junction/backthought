@@ -872,6 +872,16 @@ async function handleEarlierVault() {
   }
 }
 
+/** To the app page, without asking for the passphrase again (A-79). When that is refused, the app's lock screen asks. */
+async function openApp(event) {
+  if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return; // another tab
+  event.preventDefault();
+  try {
+    await postJson('/api/open-app');
+  } catch { /* BackThought has stopped; the browser says so. */ }
+  location.assign('/app');
+}
+
 function renderImportSummary(summary) {
   const dl = document.getElementById('import-summary');
   if (!dl || !summary) return;
@@ -1100,6 +1110,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('consent-retry-btn')?.addEventListener('click', () => { void handleConsentRetry(); });
   document.getElementById('step5-continue')?.addEventListener('click', () => { void handleStepFiveContinue(); });
 
+  document.querySelector('#open-app a')?.addEventListener('click', event => { void openApp(event); });
   document.getElementById('earlier-back')?.addEventListener('click', () => { void handleEarlierVault(); });
 
   // Step 6

@@ -63,9 +63,10 @@ export const DEFAULT_TIMEOUTS: Readonly<Record<CommandName, number>> = {
   'vault reset-passphrase': 120,
   // P-2c1b: a rekey ends with a full index rebuild, so it gets the rebuild's limit.
   'vault rekey': 21600,
-  'search': 120,
-  'timeline': 120,
-  'show': 120,
+  // A-78: a read first brings a stale index up to date, and after an update of BackThought that is a full rebuild.
+  'search': 21600,
+  'timeline': 21600,
+  'show': 21600,
   'profile add': 120,
   'profile list': 120,
   'consent record': 120,
@@ -855,6 +856,7 @@ terminal prompt, or from stdin with --passphrase-stdin / --recovery-key-stdin.
     + '  `backthought vault rekey <collection>`, and on each second copy until that copy\'s next `backthought vault seal` after\n'
     + '  the rekey; the ciphertext stays on disk. A redacted consent record or collection name stays readable in the\n'
     + '  vault: it is under the owner\'s system key, which no rekey destroys.\n'
+    + '  Of a line of a records file, the older versions of the same record are redacted too, and listed.\n'
     + '  Refused while a collection rekey is unfinished. If the command stops, run it again.\n',
   'redact status': 'Usage: backthought redact status <seq> [--json] [--passphrase-stdin | --recovery-key-stdin]\n'
     + '  Shows hidden, removed from the index, and key destroyed, without changing anything.\n',

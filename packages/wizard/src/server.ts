@@ -72,6 +72,8 @@ export interface WizardOptions {
   heartbeatTimeoutMs?: number;
   /** Wipe the passphrase after this long without a user step action. Default: 15 minutes (W3). */
   idleWipeMs?: number;
+  /** TEST ONLY: how long the app page has to arrive after the setup page left for it (A-79). */
+  handoverMs?: number;
   /** After the close beacon, wait this long for the page to come back (a reload). Default: 3 seconds. */
   closeGraceMs?: number;
   /** The page's heartbeat interval; a page seen within twice this long keeps the wizard alive. Default: 30 seconds. */
@@ -99,6 +101,8 @@ export interface WizardHandle {
 }
 
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000;
+/** How long the app page has to arrive after the setup page left for it (A-79). */
+const DEFAULT_HANDOVER_MS = 10_000;
 export const DEFAULT_CLOSE_GRACE_MS = 3000;
 /** The page's heartbeat interval (`HEARTBEAT_MS` in `static/wizard.js`); a page is live for twice this long (R2). */
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -164,6 +168,8 @@ const JSON_POST_PATHS = new Set([
   '/api/active',
   '/api/status',
   '/api/vault/use',
+  '/api/open-app',
+  '/api/arrive',
 ]);
 
 /** The page and its files: same-origin, so the page's POSTs (the close beacon too) carry the real Origin (B1). */
@@ -326,6 +332,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   const env = options.env ?? process.env;
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
   const closeGraceMs = options.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS;
+  const handoverMs = options.handoverMs ?? DEFAULT_HANDOVER_MS;
   const unlockBackoffBaseMs = options.unlockBackoffBaseMs ?? 500;
   const importSources = options.importSources ?? [];
   const idleWipeMs = options.idleWipeMs ?? DEFAULT_IDLE_WIPE_MS;
@@ -337,8 +344,18 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
    * meanwhile, the request must not answer with content, hold a passphrase or start an import.
    */
   let lockCount = 0;
+  /**
+   * A-79: the setup page `from` goes to the app page, so its close does not lock. One app page can claim this, within
+   * `handoverMs`. Every lock, idle wipe and close of another page ends it.
+   */
+  let handover: { from: string; left: boolean; claimed: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
+  const endHandover = () => {
+    clearTimeout(handover?.timer);
+    handover = undefined;
+  };
   const passphrase = new PassphraseHolder(idleWipeMs, () => {
     lockCount++;
+    endHandover();
     void activeRead?.cancel().catch(() => {});
   });
   const children = new ChildRunner(options.cliEntry, env);
@@ -1103,6 +1120,52 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
   };
 
+  /** A-79: the setup page asks this right before it goes to `/app`. */
+  const offerHandover = (from: string, response: ServerResponse) => {
+    endHandover();
+    const ok = passphrase.has() && buildPublicState().stepsUnlocked && !isImportActive();
+    if (ok) {
+      passphrase.touch();
+      const timer = setTimeout(() => {
+        const unused = handover?.left === true && !handover.claimed;
+        handover = undefined;
+        if (unused) passphrase.wipe(); // the setup page is gone and no app page came
+      }, handoverMs).unref();
+      handover = { from, left: false, claimed: false, timer };
+    }
+    sendJson(response, 200, { ok });
+  };
+
+  /** A-79: every new app page asks this once. With a handover it gets the answer of an unlock, without the passphrase. */
+  const handleArrive = async (id: string, response: ServerResponse, lockedAt: number) => {
+    const refuse = () => sendJson(response, 200, { ok: false, code: 'no_handover' });
+    if (handover === undefined || handover.claimed || handover.from === id) return refuse();
+    handover.claimed = true;
+    /** Nobody gets in: the setup page is gone, so nothing may stay unlocked for it. */
+    const giveUp = () => {
+      if (lockCount === lockedAt) passphrase.wipe();
+      refuse();
+    };
+    // The setup can still be reading, for example the list of people. A second copy takes longer than a person waits.
+    const end = Date.now() + handoverMs;
+    while ((keyedRunning || verifyRunning) && !isImportActive() && !closing && lockCount === lockedAt && !response.destroyed
+      && Date.now() < end) await delayMs(READ_TURN_MS);
+    if (keyedRunning || verifyRunning || isImportActive() || response.destroyed) return giveUp();
+    if (!stillWanted(lockedAt, response)) return;
+    const secret = passphrase.copy();
+    if (secret === undefined || activeHome === undefined) return refuse();
+    keyedRunning = true;
+    try {
+      const result = await children.run({ command: 'profile list', vault: activeHome, secrets: [secret] });
+      const profiles = result.code === 0 ? projectMaskedProfiles(result.json) : undefined;
+      if (profiles === undefined || response.destroyed) return giveUp();
+      if (!stillWanted(lockedAt, response)) return;
+      sendJson(response, 200, { ok: true, profiles, state: buildPublicState() });
+    } finally {
+      keyedRunning = false;
+    }
+  };
+
   /**
    * "Use another vault" (A-74). `open`: a folder that holds a vault. `new`: an empty folder; the setup then makes the
    * vault. `back`: from an unfinished one to the earlier vault. The vault in use is never written to, moved or deleted.
@@ -1860,7 +1923,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
     if (path === '/api/close') {
       pages.set(id, { closed: true, seen: Date.now() });
-      passphrase.wipe();
+      if (handover?.from === id && !handover.left) handover.left = true; // it goes to the app page (A-79)
+      else passphrase.wipe();
       wipePendingRecovery();
       send(response, 204, 'text/plain; charset=utf-8', '');
       if (!livePageSeen() && !children.hasProtectedRunning) {
@@ -1909,6 +1973,12 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       case '/api/unlock':
         await afterRead();
         if (stillWanted(lockedAt, response)) await handleUnlock(jsonPayload, response, lockedAt);
+        return;
+      case '/api/open-app':
+        offerHandover(id, response);
+        return;
+      case '/api/arrive':
+        await handleArrive(id, response, lockedAt);
         return;
       case '/api/vault/use':
         await afterRead();

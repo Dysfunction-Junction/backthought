@@ -233,15 +233,16 @@ test('test 1, happy path: every item found once, old key destroyed, not erased, 
   assert.equal(active.length, 1, 'exactly one active key: the new generation');
   const copies = itemsUnder(h.home, h.collection, active[0].id);
   assert.deepEqual(copies.map(e => e.body.rekeyed_from).sort((x, y) => x - y), oldSeqs);
-  // M8 (fix r1): a copy keeps the original top-level fields (ts included) and every body field but the three it sets.
+  // M8 (fix r1): a copy keeps the original top-level fields (ts included) and every body field but the four it sets.
   for (const copy of copies) {
     const { seq: _copySeq, body: copyBody, ...copyTop } = copy.event;
     const source = sourceEvents.get(copy.body.rekeyed_from);
     const { seq: _sourceSeq, body: sourceBody, ...sourceTop } = source;
     assert.deepEqual(copyTop, sourceTop, 'top-level fields (ts, kind, profile, collection, sensitivity, source, tags) unchanged');
-    const { blob: _b1, item_key: _k1, rekeyed_from: _r, ...copyRest } = copyBody;
+    const { blob: _b1, item_key: _k1, rekeyed_from: _r, first_seq: first, ...copyRest } = copyBody;
     const { blob: _b2, item_key: _k2, ...sourceRest } = sourceBody;
     assert.deepEqual(copyRest, sourceRest, 'other body fields unchanged');
+    assert.equal(first, copy.body.rekeyed_from, 'A-78: the place of the first import');
     assert.notEqual(copyBody.blob, sourceBody.blob, 'the blob ID is keyed by the new collection key');
   }
   for (const word of Object.values(WORDS)) {

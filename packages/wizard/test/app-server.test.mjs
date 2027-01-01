@@ -55,12 +55,12 @@ async function open(t, { mode = 'ok', ms = 20_000, ...options } = {}) {
     const answer = await http(port, 'POST', path, headers, JSON.stringify({ ...payload, pageId }));
     return { ...answer, json: JSON.parse(answer.body) };
   };
-  const close = () => http(port, 'POST', '/api/close', { ...headers, 'Content-Type': 'text/plain' }, page);
+  const close = (pageId = page) => http(port, 'POST', '/api/close', { ...headers, 'Content-Type': 'text/plain' }, pageId);
   /** A request whose page goes away before the answer, and without a close beacon. */
-  const abandon = (path, payload) => {
+  const abandon = (path, payload, pageId = page) => {
     const req = request({ host: '127.0.0.1', port, method: 'POST', path, headers });
     req.on('error', () => {});
-    req.end(JSON.stringify({ ...payload, pageId: page }));
+    req.end(JSON.stringify({ ...payload, pageId }));
     return () => req.destroy();
   };
   return { server, post, close, abandon, get: path => http(port, 'GET', path, headers), port, host };
@@ -218,4 +218,91 @@ it('an import that waits for a read does not start after its page went away', as
   await read;
   await pause(400);
   assert.equal(server.children.running, 0);
+});
+
+/** The setup page (the page of `open`), unlocked, that has just asked to go to the app page. */
+async function leaving(t, options) {
+  const h = await open(t, { mode: 'sleep', ms: 10, ...options });
+  h.server.passphrase.set(Buffer.from(SECRET));
+  assert.deepEqual((await h.post('/api/open-app')).json, { ok: true });
+  const unlocked = async () => (await h.post('/api/status', {}, other())).json.unlocked;
+  return { ...h, unlocked };
+}
+const other = () => randomBytes(16).toString('hex');
+const NO_HANDOVER = { ok: false, code: 'no_handover' };
+
+it('A-79: from the setup to the app page without the passphrase, once, in either order of leaving and arriving', async t => {
+  for (const order of ['leave first', 'arrive first']) {
+    const { post, close, unlocked } = await leaving(t);
+    if (order === 'leave first') await close();
+    const app = other();
+    const { ok, profiles, state } = (await post('/api/arrive', {}, app)).json;
+    assert.deepEqual([ok, profiles, state.stepsUnlocked], [true, [], true], order);
+    if (order === 'arrive first') await close();
+    assert.equal(await unlocked(), true, order);
+    assert.deepEqual((await post('/api/arrive', {}, other())).json, NO_HANDOVER, `${order}: a second page does not get in`);
+    assert.equal(await unlocked(), true, order);
+    await close(app);
+    assert.equal(await unlocked(), false, `${order}: the close of the app page locks`);
+  }
+});
+
+it('A-79: a lock, the close of another page, or no app page in time ends the handover', async t => {
+  const ends = {
+    lock: ({ post }) => post('/api/lock', {}, other()),
+    'another page closes': async ({ post, close }) => { const id = other(); await post('/api/status', {}, id); await close(id); },
+    'nobody came': async ({ close, server }) => { await close(); await until(() => !server.passphrase.has(), 'the wipe'); },
+  };
+  for (const [name, end] of Object.entries(ends)) {
+    const h = await leaving(t, { handoverMs: name === 'nobody came' ? 200 : 10_000 });
+    await end(h);
+    assert.deepEqual((await h.post('/api/arrive', {}, other())).json, NO_HANDOVER, name);
+    assert.equal(await h.unlocked(), false, name);
+  }
+});
+
+it('A-79: a handover that ran out leaves the setup page as it was, and its close locks again', async t => {
+  const { post, close, unlocked } = await leaving(t, { handoverMs: 50 });
+  await new Promise(done => { setTimeout(done, 200); });
+  assert.equal(await unlocked(), true);
+  assert.deepEqual((await post('/api/arrive', {}, other())).json, NO_HANDOVER);
+  await close();
+  assert.equal(await unlocked(), false);
+});
+
+it('A-79: the app page waits for what the setup still reads', async t => {
+  const { post, close, server, unlocked } = await leaving(t, { ms: 400 });
+  const list = post('/api/step/5/list');
+  await until(() => server.children.running === 1, 'the list of people');
+  assert.deepEqual((await post('/api/open-app')).json, { ok: true });
+  const arrival = post('/api/arrive', {}, other());
+  await close();
+  assert.equal((await arrival).json.ok, true);
+  await list;
+  assert.equal(await unlocked(), true);
+});
+
+it('A-79: nothing stays unlocked when the setup is busy for too long, or the app page goes away', async t => {
+  const busy = await leaving(t, { ms: 3000, handoverMs: 200 });
+  void busy.post('/api/step/5/list').catch(() => {});
+  await until(() => busy.server.children.running === 1, 'the list of people');
+  assert.deepEqual((await busy.post('/api/arrive', {}, other())).json, NO_HANDOVER);
+  assert.equal(busy.server.passphrase.has(), false);
+
+  const gone = await leaving(t, { ms: 600 });
+  const leave = gone.abandon('/api/arrive', {}, other());
+  await until(() => gone.server.children.running === 1, 'the arrival');
+  await gone.close();
+  assert.equal(gone.server.passphrase.has(), true);
+  leave();
+  await until(() => !gone.server.passphrase.has(), 'the wipe');
+});
+
+it('A-79: no handover from a locked setup, and none for a page that only asks', async t => {
+  const { post, server } = await open(t, { mode: 'sleep', ms: 10 });
+  assert.deepEqual((await post('/api/open-app')).json, { ok: false });
+  assert.deepEqual((await post('/api/arrive', {}, other())).json, NO_HANDOVER);
+  server.passphrase.set(Buffer.from(SECRET));
+  assert.deepEqual((await post('/api/arrive', {}, other())).json, NO_HANDOVER);
+  assert.equal(server.passphrase.has(), true, 'the question alone does not lock the other pages');
 });

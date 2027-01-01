@@ -22,6 +22,10 @@
  * index key is active (`generationCovers`, shared with the erasure). A repeated redaction continues from the first step
  * not done and appends no second event.
  *
+ * A-78: the index lists only the newest version of a record (a line of a records file with the same id). So the redaction
+ * of one version also redacts every older version, each with its own event and tombstone: otherwise a later rekey, which
+ * copies every item that is not redacted, would bring an older version back. A newer version is never touched.
+ *
  * Refusals (REDACT_NOT_ALLOWED with a fixed reason) are decided for the whole batch before anything is written.
  *
  * Credentials (V6_KEY_CACHE_FINDING item 7, A-34): a redaction always runs on a fresh passphrase or recovery key that
@@ -29,7 +33,9 @@
  */
 import type { Buffer } from 'node:buffer';
 import { createHmac } from 'node:crypto';
-import { collectionIdKey, openVaultReplay, tombstoneKey, VaultFormatError, vaultNeedsRecovery } from 'vault';
+import {
+  collectionIdKey, openVaultReplay, recordIdentity, tombstoneKey, VaultFormatError, vaultNeedsRecovery, versionRank,
+} from 'vault';
 import type { Unlock, VaultWriterOptions } from 'vault';
 import { isDefaultCollectionName } from './default-collection.ts';
 import { replayedErasures } from './policy-registry.ts';
@@ -87,6 +93,8 @@ export interface RedactionState {
    * null when the original can no longer be read (its key is destroyed) or the vault needs recovery.
    */
   readonly itemsHidden: number | null;
+  /** A-78: this event was not asked for. It is an older version of the record of this other event. Null otherwise. */
+  readonly olderVersionOf: number | null;
 }
 
 export interface RedactResult {
@@ -132,6 +140,7 @@ function assertSeqs(seqs: unknown): number[] {
 
 interface FoundEvent {
   readonly kind: unknown;
+  readonly source: unknown;
   readonly profile: unknown;
   readonly collection: unknown;
   readonly body: Record<string, unknown> | undefined;
@@ -149,6 +158,8 @@ interface Target {
   readonly countable: boolean;
   /** R31-10: an imported item (or an event under a destroyed key, which only an item can be redacted as) or a record. */
   readonly target: 'item' | 'record';
+  /** A-78: added by `olderVersions` because of this other event. */
+  readonly olderVersionOf: number | undefined;
 }
 
 interface Analysis {
@@ -198,10 +209,46 @@ function findEvents(source: Replay, wanted: ReadonlySet<number>): Map<number, Fo
       found.set(entry.seq, 'skipped');
       continue;
     }
-    const { kind, profile, collection, body } = entry.event;
-    found.set(entry.seq, { kind, profile, collection, body: plainObject(body), keyId: entry.keyId });
+    found.set(entry.seq, foundEvent(entry.event, entry.keyId));
   }
   return found;
+}
+
+function foundEvent(event: Readonly<Record<string, unknown>>, keyId: string): FoundEvent {
+  const { kind, source, profile, collection, body } = event;
+  return { kind, source, profile, collection, body: plainObject(body), keyId };
+}
+
+/**
+ * A-78: the older versions of the records of `seqs`, lowest place first, without those in `known`. Their events join
+ * `found`. Events only. The index ranks the versions in the same way (`versionRank`).
+ */
+function olderVersions(
+  source: Replay, found: Map<number, FoundEvent | 'skipped'>, seqs: Iterable<number>, known: ReadonlySet<number>,
+): { seq: number; olderVersionOf: number }[] {
+  /** Identity -> the newest of `seqs`. */
+  const newest = new Map<string, { seq: number; rank: number }>();
+  for (const seq of seqs) {
+    const event = found.get(seq);
+    if (event === undefined || event === 'skipped') continue;
+    const identity = recordIdentity({ ...event });
+    const rank = versionRank(event.body, seq);
+    if (identity !== undefined && rank >= (newest.get(identity)?.rank ?? 0)) newest.set(identity, { seq, rank });
+  }
+  if (newest.size === 0) return [];
+  const older: { seq: number; olderVersionOf: number; rank: number }[] = [];
+  for (const entry of source.replay()) {
+    if (entry.type === 'blob' || (entry.type === 'skipped' && entry.recordType === 'blob')) break;
+    if (entry.type !== 'event' || known.has(entry.seq)) continue;
+    const top = newest.get(recordIdentity(entry.event) ?? '');
+    if (top === undefined) continue;
+    const event = foundEvent(entry.event, entry.keyId);
+    const rank = versionRank(event.body, entry.seq);
+    if (rank >= top.rank) continue;
+    found.set(entry.seq, event);
+    older.push({ seq: entry.seq, olderVersionOf: top.seq, rank });
+  }
+  return older.sort((a, b) => a.rank - b.rank || a.seq - b.seq);
 }
 
 function underOwnerSystem(event: FoundEvent): boolean {
@@ -340,7 +387,7 @@ function analyse(
     const redacted = redactedEventSeqs(source);
     const found = findEvents(source, new Set(seqs));
     const targets: Target[] = [];
-    for (const seq of seqs) {
+    const addTarget = (seq: number, olderVersionOf?: number) => {
       const event = found.get(seq);
       const redactedBy = redacted.get(seq);
       if (event === undefined) throw new RedactNotAllowedError('unknown-seq');
@@ -354,30 +401,51 @@ function analyse(
       // F1: status reads the blob of an item not redacted itself too, to find a redaction whose tombstone hides it.
       const blob = item;
       const target = event === 'skipped' || event.kind === 'item.imported' ? 'item' : 'record';
-      targets.push({ seq, redactedBy, blob, countable: event !== 'skipped', target });
-    }
+      targets.push({ seq, redactedBy, blob, countable: event !== 'skipped', target, olderVersionOf });
+    };
+    // A-78: the older versions go in front. A status describes one event only.
+    const known = new Set(seqs);
+    const addOlder = (newer: Iterable<number>): boolean => {
+      const older = refuse ? olderVersions(source, found, newer, known) : [];
+      for (const { seq, olderVersionOf } of older) {
+        known.add(seq);
+        addTarget(seq, olderVersionOf);
+      }
+      return older.length > 0;
+    };
+    addOlder(seqs);
+    for (const seq of seqs) addTarget(seq);
     // R31-4: the read-only pre-check stops here (no original is decrypted).
     if (eligibilityOnly) return { targets, tombstones: new Map(), sameBytes: new Map(), shared: new Map() };
-    const wanted = new Map<string, { keyId: string; blobId: string }>();
-    for (const target of targets) if (target.blob) wanted.set(`${target.blob.keyId}/${target.blob.blobId}`, target.blob);
-    const digests = withKeyring(keyringPath, vaultId, credential, unlocked => digestBlobs(source, unlocked, vaultId, wanted));
     const tombstones = new Map<number, string>();
-    for (const target of targets) {
-      if (target.blob) tombstones.set(target.seq, digests.get(`${target.blob.keyId}/${target.blob.blobId}`)!.tombstone);
+    let sameBytes: Map<string, Set<number>>;
+    for (;;) {
+      const wanted = new Map<string, { keyId: string; blobId: string }>();
+      for (const target of targets) if (target.blob) wanted.set(`${target.blob.keyId}/${target.blob.blobId}`, target.blob);
+      const digests = withKeyring(keyringPath, vaultId, credential, unlocked => digestBlobs(source, unlocked, vaultId, wanted));
+      for (const target of targets) {
+        if (target.blob) tombstones.set(target.seq, digests.get(`${target.blob.keyId}/${target.blob.blobId}`)!.tombstone);
+      }
+      // R31-7: one entry per `(key, blob)` naming its tombstone; identical bytes give identical entries.
+      const candidates = new Map<string, string>();
+      for (const digest of digests.values()) for (const id of digest.idsByKey) candidates.set(id, digest.tombstone);
+      sameBytes = countSameBytes(source, state, candidates);
+      // A-78: an item that the same bytes hide can be the newest version of another record, whose older versions must not
+      // come back either. Each round adds at least one event, and the last one adds none.
+      const hidden = refuse ? [...sameBytes.values()].flatMap(set => [...set]).filter(seq => !known.has(seq)) : [];
+      for (const [seq, event] of hidden.length > 0 ? findEvents(source, new Set(hidden)) : []) found.set(seq, event);
+      if (!addOlder(hidden)) break;
     }
-    // R31-7: one entry per `(key, blob)` naming its tombstone; identical bytes give identical entries.
-    const candidates = new Map<string, string>();
-    for (const digest of digests.values()) for (const id of digest.idsByKey) candidates.set(id, digest.tombstone);
     const shared = new Map<number, { target: number; redaction: number }>();
     if (!refuse) {
-      const known = redactionTombstones(source);
+      const earlier = redactionTombstones(source);
       for (const target of targets) {
         const tombstone = tombstones.get(target.seq);
-        const match = tombstone === undefined || target.redactedBy !== undefined ? undefined : known.get(tombstone);
+        const match = tombstone === undefined || target.redactedBy !== undefined ? undefined : earlier.get(tombstone);
         if (match !== undefined && match.target !== target.seq) shared.set(target.seq, match);
       }
     }
-    return { targets, tombstones, sameBytes: countSameBytes(source, state, candidates), shared };
+    return { targets, tombstones, sameBytes, shared };
   } finally {
     source.close();
   }
@@ -411,7 +479,7 @@ function stateOf(
     seq: target.seq, target: target.target, hidden, removedFromIndex, keyDestroyed: KEY_DESTROYED_NOT_YET,
     eventSeq: eventSeq ?? null,
     sameBytesAs: target.redactedBy === undefined && hidden ? analysis.shared.get(target.seq)?.target ?? null : null,
-    itemsHidden: itemsHiddenOf(target, analysis, hidden),
+    itemsHidden: itemsHiddenOf(target, analysis, hidden), olderVersionOf: target.olderVersionOf ?? null,
   };
 }
 
@@ -499,7 +567,7 @@ export function redactionStatus(
     if (vaultNeedsRecovery(root)) {
       return {
         seq: target!, target: 'item', hidden: RECOVERY_NEEDED, removedFromIndex: RECOVERY_NEEDED, keyDestroyed: KEY_DESTROYED_NOT_YET,
-        eventSeq: null, sameBytesAs: null, itemsHidden: null,
+        eventSeq: null, sameBytesAs: null, itemsHidden: null, olderVersionOf: null,
       };
     }
     const analysis = analyse(root, vaultId, keyringPath, session, [target!], false);
@@ -551,10 +619,7 @@ export function redactionCandidates(vaultDir: string, credential: Unlock, profil
         if (entry.type !== 'event' || redacted.has(entry.seq)) continue;
         const kind = entry.event.kind;
         if (kind !== 'consent.recorded' && kind !== 'collection.created') continue;
-        const found: FoundEvent = {
-          kind, profile: entry.event.profile, collection: entry.event.collection, body: plainObject(entry.event.body),
-          keyId: entry.keyId,
-        };
+        const found = foundEvent(entry.event, entry.keyId);
         if (refusalOf(state, found) !== undefined) continue;
         if (kind === 'consent.recorded') {
           if ((found.body?.profile ?? found.body?.subject_profile) === subject) candidates.push({ seq: entry.seq, kind, collection: null });

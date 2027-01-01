@@ -107,6 +107,9 @@ the same time as UTC, so they can be off by some hours, and near midnight by one
   web history or chat adds the new days and months. A day or month that was not complete in the
   first export is then there twice: once as it was, and once complete. BackThought never changes
   an item that is stored. A Facebook chat whose title or members changed is there twice as a whole.
+- **Of a line of a records file, only the version that was imported last is shown.** The vault keeps the older ones,
+  so they still take space and can be read with your passphrase by other programs. BackThought cannot tell which of two
+  files is newer: an older file that you import later puts its older texts in front.
 - **Days and months are in UTC.** A web visit or message near midnight can be in the item of the
   day or month before or after.
 - **Errors are counted.** A part of a file that is damaged or too long is not stored, and the

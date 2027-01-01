@@ -112,9 +112,9 @@ export function createSession({ onLock, onStop, onStatus }) {
   }
   for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) window.addEventListener(type, active, { passive: true, capture: true });
 
-  async function unlock(passphrase) {
+  async function enter(path, payload) {
     unlocking = true;
-    const result = await call('/api/unlock', { passphrase });
+    const result = await call(path, payload);
     if (result.ignore) return result; // a lock came first, and `locked` has cleaned up
     unlocking = false;
     if (result.ok) {
@@ -146,7 +146,9 @@ export function createSession({ onLock, onStop, onStatus }) {
   });
 
   return {
-    unlock,
+    unlock: passphrase => enter('/api/unlock', { passphrase }),
+    /** Only right after "Open BackThought" in the setup: in without the passphrase (A-79). */
+    arrive: () => enter('/api/arrive', {}),
     lock,
     status,
     isUnlocked: () => unlocked,

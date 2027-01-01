@@ -150,6 +150,27 @@ async function unlock(event) {
     input.focus();
     return;
   }
+  openShell(result);
+}
+
+/** From the setup (A-79). Without a handover the lock screen stays as it is. */
+async function arrive() {
+  const button = $('unlock');
+  const text = $('gate-text').textContent;
+  button.disabled = true;
+  // `showGate` enables the button: after a lock its own text stays.
+  const slow = setTimeout(() => { if (button.disabled) $('gate-text').textContent = 'Opening your vault...'; }, 300);
+  const result = await session.arrive();
+  clearTimeout(slow);
+  if (result.ignore) return; // a lock came first, and the lock screen is up to date
+  button.disabled = false;
+  $('gate-text').textContent = text;
+  if (!result.ok) return;
+  $('passphrase').value = '';
+  openShell(result);
+}
+
+function openShell(result) {
   const names = { me: 'Mine', partner: "My partner's", child: "My child's", other: "Another person's" };
   const people = ['me', ...(result.profiles ?? []).filter(p => p.profile !== 'me' && p.consentRecorded).map(p => p.profile)];
   $('import-profile').replaceChildren(...people.map(name => new Option(names[name] ?? name, name)));
@@ -640,3 +661,4 @@ history.scrollRestoration = 'manual'; // `showList` puts the list back where it 
 
 void session.status();
 $('passphrase').focus();
+void arrive();

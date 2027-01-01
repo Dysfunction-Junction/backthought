@@ -211,7 +211,15 @@ export const createSourceFilter = onChange => createChoice([['', 'Everything'], 
 
 export const createMessage = (title, text) => el('div', { class: 'message' }, el('p', { class: 'message-title', text: title }),
   text ? el('p', { class: 'hint', text }) : undefined);
-export const createBusy = text => el('p', { class: 'busy', role: 'status' }, el('span', { class: 'pulse', 'aria-hidden': 'true' }), text);
+const SLOW_MS = 10000;
+/** `text` while something loads. The first read after an update of BackThought can build the index again (A-78). */
+export function createBusy(text) {
+  const words = el('span', { text });
+  setTimeout(() => {
+    words.textContent = `${text} This takes longer than usual. After an update, BackThought prepares your vault once. That can take a few minutes.`;
+  }, SLOW_MS);
+  return el('p', { class: 'busy', role: 'status' }, el('span', { class: 'pulse', 'aria-hidden': 'true' }), words);
+}
 
 /** The reader's content. `onBack` returns to the list. */
 export function createReader(host, { onBack }) {

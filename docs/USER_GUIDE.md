@@ -172,7 +172,7 @@ You can write a converter for any other app. It makes one `.zip` file that BackT
 | Field | Required | Value |
 |---|---|---|
 | `v` | yes | `1` |
-| `id` | yes | 1 to 200 characters: `A-Z a-z 0-9 . _ : -`. The same record must always get the same id. |
+| `id` | yes | 1 to 200 characters: `A-Z a-z 0-9 . _ : -`. The same record must always get the same id, and an id stands only once in a file. |
 | `title` | yes | 1 to 300 characters on one line |
 | `text` | yes | The text to read and search. It can be empty. |
 | `time` | no | `2024-03-10T08:30:00Z` (UTC) or a day, `2024-03-10` |
@@ -186,8 +186,15 @@ BackThought keeps other fields in the stored item and does not use them. Example
 {"v":1,"id":"call:1042","title":"Call with Nora","time":"2024-03-10T08:30:00Z","people":["Nora"],"text":"About the garden."}
 ```
 
-A line that breaks a rule is counted as an error, and the import goes on. If a line changes, even by one space,
-it is a new item. So write the same record in the same way each time.
+A line that breaks a rule is counted as an error, and the import goes on.
+
+**To change a record, write it again with the same id.** If a line changes, even by one space, the import adds it as the
+new version of that record. Search and the timeline then show the new version only. The vault keeps the older ones.
+
+- The version that you imported last is the one that shows. So import files in the order in which they were made. An older
+  file that you never imported before puts its older texts in front.
+- An import never stores the same line twice. So you cannot go back to an earlier text by importing its file again.
+- A record in a collection that you named yourself with `--collection` is separate from the same record elsewhere.
 
 ## 3. Search
 
@@ -211,6 +218,8 @@ Mail and other items are shown as plain text, so nothing in them can run or load
   vault stays as it is, and you can go back to it in the same way.
 - **Lock now** clears the page and forgets the passphrase. BackThought also locks itself after 15 minutes without
   use, and when you close the tab. A lock in one tab locks the others.
+- After an update of BackThought, the first search can take a few minutes, because your vault is prepared for search
+  again. This happens once.
 - **An import goes on after a lock** and when you close the tab, and stops by itself when it is done. Unlock again
   after it. **Stop import** on the lock screen ends it early; you can run the same import again later.
 - While an import runs, search and reading wait until it is finished.
@@ -338,6 +347,8 @@ collapses them into a single word.
   backthought redact 42 --confirm 42
   backthought vault rekey me/google-takeout-mail-2024
   ```
+  For a line of a records file this also redacts the older versions of the same record. They can be in collections of
+  other years, and each of those collections needs its own rekey.
 - **Check erasure status and see which second copies still need a seal:**
   ```sh
   backthought erase status partner

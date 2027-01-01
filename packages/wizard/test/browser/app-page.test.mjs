@@ -617,6 +617,24 @@ test('setup, step 6: the same sources, and a failed status answer does not stop 
   assert.match(await page.text('#import-summary'), /Items added\s+2\s/u);
 });
 
+test('A-79: "Open BackThought" in the setup opens the app without the passphrase again; a reload asks for it', async t => {
+  const { page } = await unlocked(t, { closeGraceMs: DEFAULT_CLOSE_GRACE_MS });
+  await page.js("location.assign('/setup')");
+  await page.until("document.querySelector('#open-app:not([hidden])') !== null", 'the setup');
+  await page.js("document.getElementById('unlock-pass').focus()");
+  await page.type(DEMO_PASSPHRASE);
+  await page.enter();
+  await page.until("document.getElementById('unlock-banner').hidden", 'unlocked');
+  await page.click('[data-step="6"]');
+  await page.click('#open-app a');
+  await page.until("location.pathname === '/app' && document.getElementById('shell')?.hidden === false", 'the app page, open');
+  await page.search('minutes');
+  assert.ok((await page.titles()).length > 0);
+  await page.js('location.reload()');
+  await page.until("document.getElementById('shell')?.hidden === true && !document.getElementById('unlock').disabled", 'the lock screen');
+  assertEmpty(await lockedText(page));
+});
+
 test('import: the source is chosen by hand, shows its steps, and goes to the command', async t => {
   const { page } = await unlocked(t);
   await page.go('import');

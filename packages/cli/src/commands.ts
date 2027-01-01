@@ -1302,6 +1302,7 @@ function copyForward(
                 ...body, blob,
                 item_key: importers.computeItemKey(event.profile, event.collection, event.source, body.path, blob),
                 rekeyed_from: item.seq,
+                first_seq: vault.versionRank(body, item.seq), // A-78: a copy keeps the place of its first import
               },
             },
           }]);
@@ -2347,6 +2348,8 @@ interface RedactionStateValue {
   itemsHidden: number | null;
   /** F1: hidden only because its bytes match the redaction of this other event. */
   sameBytesAs: number | null;
+  /** A-78: redacted too, because it is an older version of the record of this other event. */
+  olderVersionOf: number | null;
 }
 
 const REDACT_RECOVERY_TEXT = 'recovery needed (run the same redact again to finish it)';
@@ -2369,11 +2372,12 @@ function redactionJson(state: RedactionStateValue) {
     seq: state.seq, hidden: state.hidden, removedFromIndex: state.removedFromIndex, keyDestroyed: state.keyDestroyed,
     itemsHidden: state.itemsHidden,
     ...(state.sameBytesAs === null ? {} : { sameBytesAs: state.sameBytesAs }),
+    ...(state.olderVersionOf === null ? {} : { olderVersionOf: state.olderVersionOf }),
   };
 }
 
 function redactionLines(state: RedactionStateValue): string {
-  return `Event ${state.seq}:\n`
+  return `Event ${state.seq}${state.olderVersionOf === null ? '' : ` (an older version of event ${state.olderVersionOf})`}:\n`
     + `  Hidden: ${redactYesNo(state.hidden)}${state.sameBytesAs === null ? '' : ` (same bytes as redacted event ${state.sameBytesAs})`}\n`
     + `  Removed from the index: ${redactYesNo(state.removedFromIndex)}\n`
     + `  Key destroyed: ${KEY_NOT_YET_TEXT}\n`

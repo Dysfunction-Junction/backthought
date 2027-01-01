@@ -126,6 +126,7 @@ node_modules/vault/dist/lock-order.js
 node_modules/vault/dist/manifest.js
 node_modules/vault/dist/qr.js
 node_modules/vault/dist/record-file.js
+node_modules/vault/dist/record-version.js
 node_modules/vault/dist/record.js
 node_modules/vault/dist/recovery.js
 node_modules/vault/dist/schedule.js

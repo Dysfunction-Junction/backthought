@@ -1,9 +1,9 @@
 /**
- * Version 2 adds `item_keys`. Version 3 adds `erased` (R26-3). Version 4 adds `item_keys_pending` (R32-1). An index at
- * an older version is replaced by a rebuild.
+ * Version 2 adds `item_keys`. Version 3 adds `erased` (R26-3). Version 4 adds `item_keys_pending` (R32-1). Version 5
+ * lists only the newest version of a record (A-78). An index at an older version is replaced by a rebuild.
  */
-export const SCHEMA_VERSION = 4;
-export const OLDER_SCHEMA_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3]);
+export const SCHEMA_VERSION = 5;
+export const OLDER_SCHEMA_VERSIONS: ReadonlySet<number> = new Set([1, 2, 3, 4]);
 
 export const SCHEMA_SQL = `
 -- Importer item keys from every item.imported event (body.item_key), including hidden items, for
@@ -73,7 +73,10 @@ CREATE TABLE items (
   imported_at TEXT NOT NULL,
   blob_id TEXT NOT NULL,
   key_id TEXT NOT NULL,
-  derived INTEGER NOT NULL DEFAULT 0 CHECK (derived IN (0, 1))
+  derived INTEGER NOT NULL DEFAULT 0 CHECK (derived IN (0, 1)),
+  -- A-78: what all versions of one record share; only the newest version has a row. NULL for every other item.
+  record TEXT UNIQUE,
+  version_rank INTEGER CHECK ((version_rank IS NULL) = (record IS NULL))
 ) STRICT;
 CREATE INDEX items_blob ON items(key_id, blob_id, derived);
 CREATE INDEX items_filters ON items(profile, collection, source, tier, imported_at);

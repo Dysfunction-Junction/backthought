@@ -529,7 +529,7 @@ relies on the platform for protection of any copies left by the filesystem.
 
 ### 5.6 Unlocking without a daemon
 
-There is no background agent process holding keys; the one exception is the loopback server of the setup wizard and the app page while it is open (A-60, A-71: holds the passphrase in one unpooled `Buffer`, wiped at once when the page's close beacon arrives, on exit, Ctrl+C, or 15 minutes without use; an import that was started may finish after that; a program running as the user can read process memory while it is open). A `KeyCache` port offers three behaviours:
+There is no background agent process holding keys; the one exception is the loopback server of the setup wizard and the app page while it is open (A-60, A-71: holds the passphrase in one unpooled `Buffer`, wiped at once when the page's close beacon arrives (not when the setup page goes to the app page, which has 10 seconds to arrive: A-79), on exit, Ctrl+C, or 15 minutes without use; an import that was started may finish after that; a program running as the user can read process memory while it is open). A `KeyCache` port offers three behaviours:
 
 | Adapter | Behaviour |
 |---|---|
