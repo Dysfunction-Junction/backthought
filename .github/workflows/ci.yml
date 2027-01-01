@@ -65,6 +65,9 @@ jobs:
       - name: No bare node child spawns
         if: ${{ !cancelled() }}
         run: npm run check:no-bare-node
+      - name: Network wall check
+        if: ${{ !cancelled() }}
+        run: npm run check:network-wall
       - name: License check
         if: ${{ !cancelled() }}
         run: npm run check:licenses
@@ -383,6 +386,27 @@ jobs:
         run: npm test --workspace foundry-wizard
       - name: Wizard memory gate
         run: npm run gate:memory --workspace foundry-wizard
+
+  # A-82: the fetcher of a connected account, against a made-up Google on 127.0.0.1, and the import of its file.
+  connect:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Connect test suites (serial)
+        run: npm test --workspace foundry-connect
 
   # D-28 part B: the app page in the browser that the runner image has (Chrome or Edge), against a synthetic vault.
   app-page:
