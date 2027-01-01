@@ -3,7 +3,9 @@
  * The one list of what BackThought can import (A-73). The Import screen, step 6 of the setup and `backthought import`
  * all read it. A new source is one importer and one row here; a row is added only when its import works.
  *
- * Everything is a file that the person downloads. BackThought never signs in anywhere and never uses the network.
+ * Everything here is a file that the person downloads. The import never signs in anywhere and never uses the network.
+ * A connected account (A-82) is no exception: a program of its own (`packages/connect`) fetches the data and writes a
+ * file, and the import reads that file like any other.
  */
 import { calendarImporter } from './importers/calendar.js';
 import { chatgptImporter } from './importers/chatgpt.js';
@@ -11,6 +13,7 @@ import { chromeImporter } from './importers/chrome.js';
 import { claudeImporter } from './importers/claude.js';
 import { contactsImporter } from './importers/contacts.js';
 import { facebookImporter, facebookThreads } from './importers/facebook.js';
+import { accountImporters, accountMailLabels } from './importers/google-account.js';
 import { mailImporter } from './importers/mail.js';
 import { markdownImporter } from './importers/markdown.js';
 import { recordsImporters } from './importers/records.js';
@@ -112,14 +115,20 @@ export const IMPORT_SOURCES: readonly ImportSource[] = Object.freeze([
   },
 ]);
 
-/** The importers of one source, or of every automatic source. Undefined: there is no source with this id. */
+/**
+ * The files of a connected account (A-82). No row of the list above, because nobody can choose such a file: BackThought
+ * makes it. It is known by its exact paths, like the automatic sources.
+ */
+export const ACCOUNT_FILES: Pick<ImportSource, 'importers' | 'view'> = Object.freeze({ importers: accountImporters, view: accountMailLabels });
+
+/** The importers of one source, or of everything that is known by its paths. Undefined: there is no source with this id. */
 export function importersFor(sourceId?: string): readonly Importer[] | undefined {
-  if (sourceId === undefined) return IMPORT_SOURCES.filter(source => source.automatic).flatMap(source => source.importers);
+  if (sourceId === undefined) return [...IMPORT_SOURCES.filter(source => source.automatic), ACCOUNT_FILES].flatMap(source => source.importers);
   return IMPORT_SOURCES.find(source => source.id === sourceId)?.importers;
 }
 
 /** The archive as the chosen source (or every automatic source) must see it. Give this to `importArchive`. */
 export function archiveFor(archive: Archive, sourceId?: string): Archive {
-  return IMPORT_SOURCES.filter(source => (sourceId === undefined ? source.automatic : source.id === sourceId))
-    .reduce((seen, source) => source.view?.(seen) ?? seen, archive);
+  const sources = sourceId === undefined ? [...IMPORT_SOURCES.filter(source => source.automatic), ACCOUNT_FILES] : IMPORT_SOURCES.filter(source => source.id === sourceId);
+  return sources.reduce((seen, source) => source.view?.(seen) ?? seen, archive);
 }

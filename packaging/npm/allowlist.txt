@@ -104,6 +104,7 @@ node_modules/importers/dist/importers/contacts.js
 node_modules/importers/dist/importers/content-line.js
 node_modules/importers/dist/importers/errors.js
 node_modules/importers/dist/importers/facebook.js
+node_modules/importers/dist/importers/google-account.js
 node_modules/importers/dist/importers/grouped.js
 node_modules/importers/dist/importers/mail.js
 node_modules/importers/dist/importers/markdown.js

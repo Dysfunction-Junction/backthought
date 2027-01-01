@@ -2,12 +2,16 @@
  * A-78: versions of one record. A line of a records file (A-72) keeps its id for ever, and the importer stores that id
  * in the item's path. So two stored items with the same identity are two versions of one record. The index lists the
  * newest one only, and a redaction covers the older ones too. Both use the rules below. A-80: a chat with an AI app has
- * such an id too, and a later export holds the same chat with more messages.
+ * such an id too, and a later export holds the same chat with more messages. A-82: so has an event, a contact and a mail
+ * that came from a connected account.
  */
 const VERSIONED: ReadonlyMap<unknown, RegExp> = new Map([
   ['application/vnd.backthought.record+json', /^records\//u],
   ['application/vnd.backthought.chatgpt-chat+json', /^chatgpt\/chats$/u],
   ['application/vnd.backthought.claude-chat+json', /^claude\/chats$/u],
+  ['application/vnd.backthought.google-event+json', /^google-account\/calendar$/u],
+  ['application/vnd.backthought.google-contact+json', /^google-account\/contacts$/u],
+  ['message/rfc822', /^google-account\/mail$/u], // never a mail of a Takeout file, whose path is its place in that file
 ]);
 
 const text = (value: unknown): value is string => typeof value === 'string' && value !== '';

@@ -109,7 +109,7 @@ export function formatRecord(line: Buffer): string {
  * The start of a line that goes on in the next chunk waits in ONE buffer, which is used again for the next line. As a
  * list of small pieces, long lines left so many holes in the memory on Linux that the peak differed by 50 MiB.
  */
-async function* lines(entry: ArchiveEntry, limit: number): AsyncGenerator<{ line?: Buffer; bytes: number }> {
+export async function* lines(entry: ArchiveEntry, limit: number): AsyncGenerator<{ line?: Buffer; bytes: number }> {
   let kept = Buffer.alloc(0);
   let size = 0; // of the line so far, also when it is too long to keep
   const keep = (part: Buffer): void => {

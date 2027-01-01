@@ -14,7 +14,7 @@ import { DEFAULT_MAX_ITEM_BYTES, normalizeTimestamp, uniqueSorted } from '../def
 
 export const MAIL_SOURCE_ID = 'google-takeout/mail';
 
-const MAX_HEADER_PEEK_BYTES = 64 * 1024;
+export const MAX_HEADER_PEEK_BYTES = 64 * 1024;
 const MAX_SEPARATOR_LINE_BYTES = 1024;
 
 // Matches standard RFC 4155 / Google Takeout mbox `From ` separator lines without splitting prose.
@@ -74,7 +74,7 @@ function parseGmailLabels(headerValue: string): string[] {
   return uniqueSorted(labels);
 }
 
-function parseHeaderMetadata(headerBytes: Buffer): {
+export function parseHeaderMetadata(headerBytes: Buffer): {
   mboxSeparator?: string;
   sourceTs?: string;
   tags: string[];
@@ -305,7 +305,7 @@ export function setMailCursorObserverForTest(observer: ((owned: readonly Buffer[
   cursorObserver = observer;
 }
 
-function findHeaderEnd(buf: Buffer): number {
+export function findHeaderEnd(buf: Buffer): number {
   const crlf = buf.indexOf('\r\n\r\n');
   const lf = buf.indexOf('\n\n');
   if (crlf === -1 && lf === -1) return -1;

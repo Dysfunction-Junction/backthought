@@ -90,13 +90,18 @@ export { formatMarkdown, MARKDOWN_MIME, MARKDOWN_SOURCE_ID, markdownImporter } f
 export { CHATGPT_MIME, CHATGPT_SOURCE_ID, chatgptImporter, formatChatgptChat } from './importers/chatgpt.js';
 export { CLAUDE_MIME, CLAUDE_SOURCE_ID, claudeImporter, formatClaudeChat } from './importers/claude.js';
 
+export {
+  ACCOUNT_CALENDAR_SOURCE_ID, ACCOUNT_CONTACT_MIME, ACCOUNT_CONTACTS_SOURCE_ID, ACCOUNT_EVENT_MIME, ACCOUNT_MAIL_SOURCE_ID,
+  accountImporters, formatAccountContact, formatAccountEvent,
+} from './importers/google-account.js';
+
 export { computeBlobId, deriveCollectionIdKey, loadExistingItemKeys, tombstoneDigest } from './vault-state.js';
 export type { ReadVaultRecordFn } from './vault-state.js';
 
 export { importArchive, ImportError } from './pipeline.js';
 export type { ImportArchiveOptions, ImportErrorCode } from './pipeline.js';
 
-export { archiveFor, IMPORT_SOURCES, importersFor } from './sources.js';
+export { ACCOUNT_FILES, archiveFor, IMPORT_SOURCES, importersFor } from './sources.js';
 export type { ImportSource } from './sources.js';
 
 import { calendarDeriver } from './importers/calendar.js';
@@ -107,6 +112,7 @@ import { CHATGPT_MIME, formatChatgptChat } from './importers/chatgpt.js';
 import { CHROME_HISTORY_MIME, formatChromeHistory } from './importers/chrome.js';
 import { CLAUDE_MIME, formatClaudeChat } from './importers/claude.js';
 import { FACEBOOK_MESSAGES_MIME, formatFacebookMessages } from './importers/facebook.js';
+import { ACCOUNT_CONTACT_MIME, ACCOUNT_EVENT_MIME, formatAccountContact, formatAccountEvent } from './importers/google-account.js';
 import { formatMarkdown, MARKDOWN_MIME } from './importers/markdown.js';
 import { formatRecord, RECORD_MIME } from './importers/records.js';
 import { importersFor } from './sources.js';
@@ -132,4 +138,6 @@ export const DESCRIBED_TYPES: ReadonlyMap<string, (bytes: Buffer, truncated: boo
   [MARKDOWN_MIME, formatMarkdown],
   [CHATGPT_MIME, formatChatgptChat],
   [CLAUDE_MIME, formatClaudeChat],
+  [ACCOUNT_EVENT_MIME, formatAccountEvent],
+  [ACCOUNT_CONTACT_MIME, formatAccountContact],
 ]);
