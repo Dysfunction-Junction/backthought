@@ -387,7 +387,7 @@ function analyse(
     const redacted = redactedEventSeqs(source);
     const found = findEvents(source, new Set(seqs));
     const targets: Target[] = [];
-    const addTarget = (seq: number, olderVersionOf?: number) => {
+    const targetOf = (seq: number, olderVersionOf?: number): Target => {
       const event = found.get(seq);
       const redactedBy = redacted.get(seq);
       if (event === undefined) throw new RedactNotAllowedError('unknown-seq');
@@ -401,20 +401,19 @@ function analyse(
       // F1: status reads the blob of an item not redacted itself too, to find a redaction whose tombstone hides it.
       const blob = item;
       const target = event === 'skipped' || event.kind === 'item.imported' ? 'item' : 'record';
-      targets.push({ seq, redactedBy, blob, countable: event !== 'skipped', target, olderVersionOf });
+      return { seq, redactedBy, blob, countable: event !== 'skipped', target, olderVersionOf };
     };
-    // A-78: the older versions go in front. A status describes one event only.
+    // A-78: the older versions go in front, those of a later round first: a batch that stopped halfway must not have
+    // hidden a version whose older ones are still there, because a rekey would copy them. A status describes one event.
     const known = new Set(seqs);
     const addOlder = (newer: Iterable<number>): boolean => {
       const older = refuse ? olderVersions(source, found, newer, known) : [];
-      for (const { seq, olderVersionOf } of older) {
-        known.add(seq);
-        addTarget(seq, olderVersionOf);
-      }
+      for (const { seq } of older) known.add(seq);
+      targets.unshift(...older.map(version => targetOf(version.seq, version.olderVersionOf)));
       return older.length > 0;
     };
     addOlder(seqs);
-    for (const seq of seqs) addTarget(seq);
+    targets.push(...seqs.map(seq => targetOf(seq)));
     // R31-4: the read-only pre-check stops here (no original is decrypted).
     if (eligibilityOnly) return { targets, tombstones: new Map(), sameBytes: new Map(), shared: new Map() };
     const tombstones = new Map<number, string>();

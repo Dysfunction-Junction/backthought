@@ -97,7 +97,8 @@ test('a redaction also covers the older versions of a record that only the same 
   await h.add([line('one', 'brackenfell')], '--collection', 'me/family');
   const { results } = await h.json(['search', 'brackenfell', '--collection', 'me/family']);
   const { redactions } = await h.json(redact(results[0].eventSeq));
-  assert.equal(redactions.length, 2, 'the item, and the older version of its copy in the other collection');
+  // The older version is first, so that a batch that stops halfway cannot leave it for a rekey to copy.
+  assert.deepEqual(redactions.map(r => r.seq === results[0].eventSeq), [false, true]);
   await h.json(['vault', 'rekey', YEAR]);
   await h.both(async when => assert.deepEqual(await h.found(['aldervane', 'brackenfell']), {}, when));
 });
