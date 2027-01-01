@@ -978,3 +978,27 @@ test('a search and a timeline that an automatic import refused come by themselve
   await until(async () => (await page.titles())[0] === 'paper lantern', 'the timeline again');
   assertQuiet(page);
 });
+
+test('a refused next page of the timeline comes by itself and leaves the focus and the place in the list', async t => {
+  const { page, release } = await unlocked(t, { hold: true, dropTimes });
+  await page.go('timeline');
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  await page.click('#drop-switch');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn off'", 'on');
+  await note(await page.text('#drop-path'), 'lantern.zip', 'paper lantern');
+  await page.until("/^Importing/u.test(document.getElementById('drop-state').textContent)", 'the import');
+  await page.go('timeline');
+  await page.click('#timeline-more');
+  await page.until("/An import is running/u.test(document.getElementById('timeline-status').textContent)", 'the refusal');
+  const place = () => page.js('[document.activeElement.dataset.item, Math.round(document.activeElement.getBoundingClientRect().top)]');
+  await page.js("document.querySelectorAll('#timeline-view .entry')[20].focus()");
+  const before = await place();
+  assert.ok(before[0]);
+  release();
+  await until(async () => (await page.titles()).length > 50, 'the next page');
+  const now = await place();
+  assert.equal(now[0], before[0]);
+  assert.ok(Math.abs(now[1] - before[1]) <= 2, `${before} ${now}`);
+  assertQuiet(page);
+});

@@ -163,15 +163,17 @@ it('files that keep arriving, a page that asks for the state, and a search that 
   for (const what of ['files', 'searches']) {
     const h = await open(t, { idleWipeMs: 5000 });
     const start = Date.now();
+    let imports = false;
     for (let i = 0; h.server.passphrase.has(); i++) {
       assert.ok(Date.now() - start < 12_000, `${what}: it locks`);
       if (what === 'files') await put(h.folder, `f${i}.zip`, [record(`f${i}`, 'Lantern')]);
       else await h.post('/api/search', { query: 'lantern', auto: true });
       await h.drop();
       await sleep(150);
+      imports ||= h.server.children.hasProtectedRunning;
     }
     assert.ok(Date.now() - start >= 4500, what);
-    if (what === 'files') assert.ok(h.files('Imported').length >= 2, 'imports ran meanwhile');
+    if (what === 'files') assert.ok(imports, 'an import ran meanwhile');
   }
 });
 

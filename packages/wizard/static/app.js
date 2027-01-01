@@ -471,7 +471,7 @@ async function loadTimeline(undated = false, auto = false) {
   state.loading = null;
   renderTimelineButtons();
   if (!result.ok) {
-    if (result.dropFolder) timelineWaits = { undated };
+    if (result.dropFolder) timelineWaits = { state, undated };
     const text = result.ignore ? 'Choose Timeline to try again.' : result.error;
     if (first) {
       state.loaded = false; // the next visit loads again
@@ -489,10 +489,12 @@ async function loadTimeline(undated = false, auto = false) {
     state.items.push(...result.items);
     state.ready = true;
   }
+  const focused = document.activeElement?.dataset.item;
   renderTimeline();
   closeReaderIfGone();
-  // The pressed button moved down or went away: go on at the first new item.
-  if (!first && !auto) [...document.querySelectorAll('#timeline-view .entry')].find(entry => entry.dataset.item === result.items[0]?.itemId)?.focus();
+  // The pressed button moved down or went away: go on at the first new item. What came by itself leaves the focus where it was.
+  const target = auto ? focused : result.items[0]?.itemId;
+  if (!first) [...document.querySelectorAll('#timeline-view .entry')].find(entry => entry.dataset.item === target)?.focus({ preventScroll: auto });
 }
 
 /** Both buttons follow the current list, never an older answer. */
@@ -717,7 +719,7 @@ function showDrop(state, step) {
   if (before !== null && (before.current !== null || before.results[0]?.at !== state.results[0]?.at)) timelineOld = true;
   // What the import refused comes by itself now, without the focus and without counting as use.
   if (searchWaits && found) void search(found.query, true);
-  if (timelineWaits) void loadTimeline(timelineWaits.undated, true);
+  if (timelineWaits?.state === timeline) void loadTimeline(timelineWaits.undated, true);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
