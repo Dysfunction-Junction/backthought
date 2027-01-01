@@ -254,14 +254,23 @@ try {
   const chats = [
     gpt('long', `"1":{${said('user', JSON.stringify('velmoquist '.repeat(750_000)))}}`),
     gpt('wide', `"1":{${said('user', JSON.stringify(`velmoquist ${'\u4e16\u754c '.repeat(1_150_000)}`))}}`),
-    gpt('many', chain(55_000, 'velmoquist'), '55000'),
+    gpt('many', chain(49_000, 'velmoquist'), '49000'),
     gpt('nodes', `"1":{${said('user', '"velmoquist"')}},${Array.from({ length: 600_000 }, (_, i) => `"n${i}":{}`).join(',')}`),
     gpt('parts', `"1":{${said('user', `"velmoquist"${',""'.repeat(2_600_000)}`)}}`),
     ...Array.from({ length: SMOKE ? 20 : 2_000 }, (_, i) => gpt(`short-${i}`, chain(8, `velmoquist ${i} ${'word '.repeat(i % 400)}`), '8')),
     ...Array.from({ length: 5 }, (_, i) => gpt(`more-${i}`, chain(30, `velmoquist ${i} ${'caf\u00e9 '.repeat(38_000)}`), '30')),
   ];
+  const claude = (id, rest) => `{"uuid":"${id}","name":"TEST ONLY ${id}","created_at":"2024-03-10T08:30:00Z","chat_messages":[{"sender":"human","text":"velmoquist"${rest}}]}`;
+  const claudeChats = [
+    claude('names', `,"files":[${Array.from({ length: 300_000 }, (_, i) => `{"file_name":"f${i}"}`).join(',')}]`),
+    claude('blocks', `,"content":[${'{"type":"text"},'.repeat(480_000)}{"type":"text","text":"velmoquist"}]`),
+    claude('senders', `}${',{"sender":"human","text":""}'.repeat(270_000)},{"sender":"human"`),
+    claude('pasted', `,"attachments":[{"extracted_content":"${'caf\u00e9 '.repeat(1_300_000)}"}]`),
+  ];
   const chatsArchive = join(root, 'chats.zip');
+  const claudeArchive = join(root, 'claude.zip');
   await writeZipArchive(chatsArchive, [{ path: 'conversations.json', data: Buffer.from(`[${chats.join(',')}]`, 'utf8'), compression: 'store' }]);
+  await writeZipArchive(claudeArchive, [{ path: 'conversations.json', data: Buffer.from(`[${claudeChats.join(',')}]`, 'utf8'), compression: 'store' }]);
   for (const [credential, flag, secret, base] of [['recovery', '--recovery-key-stdin', recoveryKey, homeRec], ['passphrase', '--passphrase-stdin', PASSPHRASE, homePass]]) {
     const home = join(root, `home-chats-${credential}`);
     cpSync(base, home, { recursive: true });
@@ -270,16 +279,19 @@ try {
       assert.equal(result.status, 0, `${argv[0]} (chats, ${credential}) failed: ${result.stderr}`);
       return result;
     };
-    const imported = cli(['import', chatsArchive, '--as', 'chatgpt-chats']);
-    const { itemsAdded, itemsSkipped } = JSON.parse(imported.stdout);
-    assert.deepEqual([itemsAdded, itemsSkipped], [chats.length, 0]);
-    results.push(checkMeasurement('import', credential, imported));
-    const listed = JSON.parse(cli(['timeline', '--limit', '1000', '--source', 'chatgpt/chats']).stdout).items;
-    for (const id of ['long', 'wide', 'many', 'nodes', 'parts']) {
+    for (const [archive, source, count] of [[chatsArchive, 'chatgpt-chats', chats.length], [claudeArchive, 'claude-chats', claudeChats.length]]) {
+      const imported = cli(['import', archive, '--as', source]);
+      const { itemsAdded, itemsSkipped } = JSON.parse(imported.stdout);
+      assert.deepEqual([itemsAdded, itemsSkipped], [count, 0]);
+      results.push(checkMeasurement('import', credential, imported));
+    }
+    for (const id of ['long', 'wide', 'many', 'nodes', 'parts', 'names', 'blocks', 'senders', 'pasted']) {
       const hits = JSON.parse(cli(['search', `"TEST ONLY ${id}"`, '--fts', '--limit', '5']).stdout).results;
       const found = hits.find(item => item.title === `TEST ONLY ${id}`);
-      assert.ok(found && listed.length > 0, `the chat ${id} is found`);
-      results.push(checkMeasurement('show', credential, cli(['show', found.itemId])));
+      assert.ok(found, `the chat ${id} is found`);
+      const shown = cli(['show', found.itemId]);
+      assert.match(JSON.parse(shown.stdout).text, /You: velmoquist/u, id);
+      results.push(checkMeasurement('show', credential, shown));
     }
     results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
   }

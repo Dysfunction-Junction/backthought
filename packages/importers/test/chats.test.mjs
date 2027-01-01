@@ -69,7 +69,8 @@ test('ChatGPT: a chat is one item with its original bytes, and its text is the b
     ['ctx', 'sys', said('user', null, { content_type: 'user_editable_context', user_profile: 'secret profile', user_instructions: 'x' }, { metadata: { is_visually_hidden_from_conversation: true } })],
     ['q', 'ctx', said('user', '2024-03-10T08:30:00Z', 'Which <b>tiles</b>?\n\nThink hard.')],
     ['old', 'q', said('assistant', '2024-03-10T08:31:00Z', 'Blue, first try.')],
-    ['think', 'q', said('assistant', '2024-03-10T08:32:00Z', { content_type: 'thoughts', thoughts: [{ summary: 's', content: 'hidden thought' }] })],
+    ['recap', 'q', said('assistant', '2024-03-10T08:32:01Z', { content_type: 'reasoning_recap', content: 'Thought for 5s', text: 'hidden recap' })],
+    ['think', 'recap', said('assistant', '2024-03-10T08:32:00Z', { content_type: 'thoughts', thoughts: [{ summary: 's', content: 'hidden thought' }] })],
     ['call', 'think', said('assistant', '2024-03-10T08:32:10Z', { content_type: 'code', language: 'unknown', text: 'search("tiles")' }, { recipient: 'web.run' })],
     ['page', 'call', said('tool', '2024-03-10T08:32:20Z', 'a whole web page')],
     ['a', 'page', said('assistant', '2024-03-10T08:33:00Z', 'Sage green\ue200cite\ue202turn0search1\ue201 from \ue200entity\ue202["city","Oslo","capital"]\ue201.')],
@@ -95,6 +96,23 @@ test('ChatGPT: pictures, voice and files are named, and a tool gives only its pi
   assert.match(item.text, /\n\nYou: \[picture\]\nWhat is this\?\nspoken words\n\[file: my photo\.png\]\n\nChatGPT: \[picture\]$/u);
 });
 
+test('ChatGPT: other versions are sorted by time, a mark over two pieces is removed, and bad node names lose no message', async () => {
+  const { items: [item] } = await split(chatgptImporter, file([gpt([
+    ['late', 'early', said('assistant', '2024-03-10T09:01:00Z', 'answer two')], ['early', null, said('user', '2024-03-10T09:00:00Z', 'question two')],
+    ['', null, said('user', '2024-03-10T09:02:00Z', 'no name')], ['n'.repeat(3000), null, said('user', '2024-03-10T09:03:00Z', 'long name')], ['m'.repeat(3000), null, said('user', '2024-03-10T09:04:00Z', 'long name too')],
+    ['q', undefined, said('user', '2024-03-10T08:30:00Z', `${'w'.repeat(64 * 1024 - 10)}\ue200entity\ue202["city","Oslo"]\ue201 end \ue200open`)],
+  ])]));
+  const body = item.text.split('\n\n').slice(1).map(part => part.replace(/^[-\d]+ [:\d]+ /u, '').replace(/w+/u, 'w'));
+  assert.deepEqual(body, ['You: wOslo end \ue200open', '[Other versions of messages in this chat]', 'You: question two', 'ChatGPT: answer two', 'You: no name', 'You: long name', 'You: long name too']);
+});
+
+test('a chat that lost its messages gets a path of its own, so that it cannot replace the one that has them', async () => {
+  const blank = [gpt([]), gpt([['1', null, said('system', null, 'x')], ['2', '1', said('user', null, ' ')]])];
+  assert.deepEqual((await split(chatgptImporter, file(blank))).items.map(item => item.path), ['empty/aaaa-1', 'empty/aaaa-1']);
+  const none = [claude([]), claude([turn('human', [{ type: 'text', text: '' }]), turn('assistant', [{ type: 'thinking', thinking: 'x' }])])];
+  assert.deepEqual((await split(claudeImporter, file(none))).items.map(item => item.path), ['empty/bbbb-2', 'empty/bbbb-2']);
+});
+
 test('ChatGPT: odd trees end, and lose no message', async () => {
   const talk = [['1', '2', said('user', null, 'one')], ['2', '1', said('assistant', null, 'two')], ['3', 'gone', said('user', null, 'three')]];
   const text = async more => (await split(chatgptImporter, file([gpt(talk, more)]))).items[0].text.split('\n\n').slice(1);
@@ -117,7 +135,7 @@ test('Claude: what was said and written is the text; thoughts and tool results a
       { type: 'tool_use', name: 'artifacts', input: { command: 'create', title: 'Garden.md', content: '# Beans' } }, { type: 'tool_use', name: 'web_search', input: { query: 'beans' } },
       { type: 'tool_result', content: [{ type: 'text', text: 'a whole web page' }] }, { type: 'text', text: 'Enjoy.' },
     ]),
-    turn('human', undefined, { text: 'From an older export' }), turn('human', [], { text: '' }), turn('other', [{ type: 'text', text: 'nobody' }]), null, 5,
+    turn('human', undefined, { text: 'From an older export' }), turn('human', [{ type: 'text', text: null }], { text: 'Blank block' }), turn('assistant', [{ type: 'thinking', thinking: 'x' }], { text: 'flattened thought' }), turn('human', [], { text: '' }), turn('other', [{ type: 'text', text: 'nobody' }]), null, 5,
   ]);
   const raw = JSON.stringify(chat);
   const { items: [item], errors } = await split(claudeImporter, file(`[\n${raw}\n]\n`, 'data-2024/conversations.json', 13));
@@ -126,7 +144,7 @@ test('Claude: what was said and written is the text; thoughts and tool results a
   assert.deepEqual([item.path, item.sourceTs], ['bbbb-2', '2024-05-06T07:08:09Z']);
   assert.equal(item.text, 'Title: Garden plan\nDate: 2024-05-06T07:08:09Z\nApp: Claude\nTimes: UTC\n\n'
     + '2024-05-06 07:08 You: Plan my <i>garden</i>.\n[file: beds.txt]\nbed one\n[pasted text]\na long paste\n[file: map.png]\n\n'
-    + '2024-05-06 07:08 Claude: Here it is.\n[Garden.md]\n# Beans\nEnjoy.\n\n2024-05-06 07:08 You: From an older export');
+    + '2024-05-06 07:08 Claude: Here it is.\n[Garden.md]\n# Beans\nEnjoy.\n\n2024-05-06 07:08 You: From an older export\n\n2024-05-06 07:08 You: Blank block');
 });
 
 test('only when chosen, by file name, and the chats of the other app are refused with its reason', async () => {

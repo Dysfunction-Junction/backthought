@@ -17,7 +17,11 @@ const APP = 'Claude';
 
 const instantAt = (bytes: Buffer, span: JsonSpan | undefined): string | undefined => normalizeTimestamp(shortText(bytes, span, 40));
 
-function headOf(bytes: Buffer): (ChatHead & { messages: JsonSpan }) | undefined {
+interface Head extends ChatHead {
+  readonly messages: JsonSpan;
+}
+
+function headOf(bytes: Buffer): Head | undefined {
   const spans = fieldsAt(bytes, { start: 0, end: bytes.length }, ['chat_messages', 'uuid', 'name', 'created_at', 'updated_at']);
   if (spans.chat_messages === undefined || bytes[spans.chat_messages.start] !== 0x5b) return undefined;
   const started = instantAt(bytes, spans.created_at);
@@ -39,14 +43,21 @@ const elements = (bytes: Buffer, span: JsonSpan | undefined): Iterable<JsonSpan>
  */
 function* partsOf(bytes: Buffer, span: JsonSpan): Generator<Iterable<string>> {
   const { text, content, attachments, files } = fieldsAt(bytes, span, ['text', 'content', 'attachments', 'files']);
-  let blocks = false;
+  let blocks = false; // it has a text in blocks, or it has none at all
   for (const block of elements(bytes, content)) {
     const inner = fieldsAt(bytes, block, ['type', 'text', 'input']);
     const type = shortText(bytes, inner.type);
     if (type === 'text' || type === 'voice_note') {
-      if (inner.text !== undefined && inner.text.end - inner.text.start > 2) blocks = true;
+      for (const piece of pieces(bytes, inner.text)) {
+        if (!piece.trim()) continue;
+        blocks = true;
+        break;
+      }
       yield pieces(bytes, inner.text);
-    } else if (type === 'tool_use') {
+      continue;
+    }
+    blocks = true;
+    if (type === 'tool_use') {
       const written = fieldsAt(bytes, inner.input, ['title', 'path', 'content', 'file_text', 'new_str']);
       const made = [written.content, written.file_text, written.new_str].filter(part => part !== undefined && bytes[part.start] === 0x22);
       if (made.length === 0) continue;
@@ -55,7 +66,8 @@ function* partsOf(bytes: Buffer, span: JsonSpan): Generator<Iterable<string>> {
       for (const part of made) yield pieces(bytes, part);
     }
   }
-  if (!blocks) yield pieces(bytes, text); // older exports have only this field
+  // Older exports have only this field. In newer ones it can also hold what the other blocks stand for.
+  if (!blocks) yield pieces(bytes, text);
   const names = new Set<string>();
   for (const list of [attachments, files]) {
     for (const file of elements(bytes, list)) {
@@ -69,7 +81,7 @@ function* partsOf(bytes: Buffer, span: JsonSpan): Generator<Iterable<string>> {
   }
 }
 
-function* messagesOf(bytes: Buffer, list: JsonSpan): Generator<ChatMessage> {
+function* messagesOf(bytes: Buffer, { messages: list }: Head): Generator<ChatMessage> {
   let count = 0;
   for (const span of arrayElements(bytes, list)!) {
     if (++count > MAX_CHAT_MESSAGES) return;
@@ -84,7 +96,7 @@ function* messagesOf(bytes: Buffer, list: JsonSpan): Generator<ChatMessage> {
 /** The searchable text of one stored chat. */
 export function formatClaudeChat(bytes: Buffer): string {
   const head = headOf(bytes)!;
-  return describeChat(APP, head, chatBody(messagesOf(bytes, head.messages)));
+  return describeChat(APP, head, chatBody(messagesOf(bytes, head)));
 }
 
-export const claudeImporter: Importer = chatImporter(APP, CLAUDE_SOURCE_ID, CLAUDE_MIME, headOf);
+export const claudeImporter: Importer = chatImporter(APP, CLAUDE_SOURCE_ID, CLAUDE_MIME, headOf, messagesOf);

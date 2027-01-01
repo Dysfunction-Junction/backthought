@@ -28,7 +28,12 @@ function instantAt(bytes: Buffer, span: JsonSpan | undefined): string | undefine
   return seconds === undefined ? undefined : instantOf(seconds * 1000);
 }
 
-function headOf(bytes: Buffer): (ChatHead & { mapping: JsonSpan; current: string }) | undefined {
+interface Head extends ChatHead {
+  readonly mapping: JsonSpan;
+  readonly current: string;
+}
+
+function headOf(bytes: Buffer): Head | undefined {
   const spans = fieldsAt(bytes, whole(bytes), ['mapping', 'current_node', 'title', 'create_time', 'update_time', 'conversation_id', 'id']);
   if (spans.mapping === undefined || bytes[spans.mapping.start] !== 0x7b) return undefined;
   const started = instantAt(bytes, spans.create_time);
@@ -48,12 +53,25 @@ const MARK = /\ue200([a-z_]{1,40})\ue202([^\ue200\ue201]{0,2000})\ue201/gu;
 const withoutMarks = (text: string): string => (text.includes('\ue200')
   ? text.replace(MARK, (_all, kind: string, rest: string) => (kind === 'entity' ? /^\["[^"]*","([^"]*)"/u.exec(rest)?.[1] ?? '' : '')) : text);
 
+/** A mark can begin in one piece of a long text and end in the next. */
 function* clean(texts: Iterable<string>): Generator<string> {
-  for (const text of texts) yield withoutMarks(text);
+  let kept = '';
+  for (const piece of texts) {
+    const text = kept + piece;
+    const open = text.lastIndexOf('\ue200');
+    const end = open !== -1 && text.length - open <= 2_100 && !text.includes('\ue201', open) ? open : text.length;
+    kept = text.slice(end);
+    yield withoutMarks(text.slice(0, end));
+  }
+  if (kept) yield kept;
 }
 
+/** What the app thought, and the person's settings that it was given. Their fields are not parts of the talk. */
+const NOT_SAID: ReadonlySet<string> = new Set(['thoughts', 'reasoning_recap', 'user_editable_context', 'model_editable_context']);
+
 function* partsOf(bytes: Buffer, content: JsonSpan | undefined, attachments: JsonSpan | undefined, tool: boolean): Generator<Iterable<string>> {
-  const { parts, text } = fieldsAt(bytes, content, ['parts', 'text']);
+  const { parts, text, content_type: type } = fieldsAt(bytes, content, ['parts', 'text', 'content_type']);
+  if (NOT_SAID.has(shortText(bytes, type))) return;
   for (const part of (parts && arrayElements(bytes, parts)) ?? []) {
     if (bytes[part.start] !== 0x7b) {
       if (!tool) yield clean(pieces(bytes, part));
@@ -90,12 +108,15 @@ function messageOf(bytes: Buffer, span: JsonSpan): ChatMessage | undefined {
   };
 }
 
-function* messagesOf(bytes: Buffer, mapping: JsonSpan, current: string): Generator<ChatMessage> {
-  const nodes = new Map<string, { parent: string; message?: JsonSpan }>();
+const MAX_NODE_ID_CHARS = 200;
+
+function* messagesOf(bytes: Buffer, { mapping, current }: Head): Generator<ChatMessage> {
+  const nodes = new Map<string | number, { parent: string; message?: JsonSpan }>();
   for (const [name, node] of objectEntries(bytes, mapping)!) {
     if (nodes.size === MAX_CHAT_MESSAGES) break;
     const { parent, message } = fieldsAt(bytes, node, ['parent', 'message']);
-    nodes.set(shortText(bytes, name, 200), { parent: shortText(bytes, parent, 200), ...(message !== undefined ? { message } : {}) });
+    // A node without a usable name keeps its message, and nothing can point to it.
+    nodes.set(shortText(bytes, name, MAX_NODE_ID_CHARS) || nodes.size, { parent: shortText(bytes, parent, MAX_NODE_ID_CHARS), ...(message !== undefined ? { message } : {}) });
   }
   const shown: JsonSpan[] = [];
   for (let id = current, node = nodes.get(id); node !== undefined; id = node.parent, node = nodes.get(id)) {
@@ -106,17 +127,23 @@ function* messagesOf(bytes: Buffer, mapping: JsonSpan, current: string): Generat
     const message = messageOf(bytes, span);
     if (message !== undefined) yield message;
   }
+  // The file's own order can put an answer before its question. One without a time stays behind the one before it.
+  const others: { span: JsonSpan; time: string }[] = [];
   for (const { message: span } of nodes.values()) {
-    const message = span && messageOf(bytes, span);
-    // Without a shown branch the file's own order is all there is.
-    if (message) yield shown.length > 0 ? { ...message, heading: '[Other versions of messages in this chat]' } : message;
+    if (span !== undefined) others.push({ span, time: instantAt(bytes, fieldsAt(bytes, span, ['create_time']).create_time) ?? others.at(-1)?.time ?? '' });
+  }
+  others.sort((a, b) => (a.time < b.time ? -1 : Number(a.time > b.time)));
+  for (const { span } of others) {
+    const message = messageOf(bytes, span);
+    // Without a shown branch these are the whole chat.
+    if (message !== undefined) yield shown.length > 0 ? { ...message, heading: '[Other versions of messages in this chat]' } : message;
   }
 }
 
 /** The searchable text of one stored chat. */
 export function formatChatgptChat(bytes: Buffer): string {
   const head = headOf(bytes)!;
-  return describeChat(APP, head, chatBody(messagesOf(bytes, head.mapping, head.current)));
+  return describeChat(APP, head, chatBody(messagesOf(bytes, head)));
 }
 
-export const chatgptImporter: Importer = chatImporter(APP, CHATGPT_SOURCE_ID, CHATGPT_MIME, headOf);
+export const chatgptImporter: Importer = chatImporter(APP, CHATGPT_SOURCE_ID, CHATGPT_MIME, headOf, messagesOf);

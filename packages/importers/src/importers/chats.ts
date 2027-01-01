@@ -17,8 +17,11 @@ import { listElements } from './grouped.js';
 
 /** = the largest item whose text is read (`MAX_DERIVE_BYTES` of the command line). */
 export const MAX_CHAT_BYTES = 8 * 1024 * 1024;
-/** A chat of 8 MiB can hold a million empty messages, and a list of them would not fit in the worker. */
-export const MAX_CHAT_MESSAGES = 20_000;
+/**
+ * A hostile chat of 8 MiB can hold a million empty messages, and a list of them would not fit in the worker. A real
+ * message takes more than 300 bytes in both exports, so a real chat of 8 MiB has fewer than 28,000.
+ */
+export const MAX_CHAT_MESSAGES = 50_000;
 /** Large ChatGPT exports are split into `conversations-000.json` and so on. */
 const CHAT_FILE = /(?:^|\/)conversations(?:-\d{1,6})?\.json$/u;
 const ID = /^[A-Za-z0-9._:-]{1,200}$/u;
@@ -97,8 +100,19 @@ export function describeChat(app: string, head: ChatHead, body: Iterable<string>
   });
 }
 
-/** `headOf`: undefined when the entry is no chat of this app. */
-export function chatImporter(app: string, id: string, mime: string, headOf: (bytes: Buffer) => ChatHead | undefined): Importer {
+/**
+ * The path of a chat, which decides what it replaces (A-78). A chat without any text has a path of its own: an export
+ * that lost the messages of a chat must not hide the version that has them.
+ */
+function pathOf(head: ChatHead, bytes: Buffer, hasText: boolean): string {
+  if (!ID.test(head.id)) return `no-id/${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}`;
+  return hasText ? head.id : `empty/${head.id}`;
+}
+
+/** `headOf`: undefined when the entry is no chat of this app. `messagesOf`: its messages, read only as far as they are asked for. */
+export function chatImporter<Head extends ChatHead>(
+  app: string, id: string, mime: string, headOf: (bytes: Buffer) => Head | undefined, messagesOf: (bytes: Buffer, head: Head) => Iterable<ChatMessage>,
+): Importer {
   return {
     id,
     matches: (entry: ArchiveEntry) => CHAT_FILE.test(entry.path) && !/(?:^|\/)__MACOSX\//u.test(entry.path),
@@ -109,13 +123,14 @@ export function chatImporter(app: string, id: string, mime: string, headOf: (byt
           refuse('ENTRY_OTHER_KIND', `The entry is no chat from ${app}.`);
           continue;
         }
+        const path = pathOf(head, bytes, chatBody(messagesOf(bytes, head)).next().done !== true);
         const stream = ownedCopyStream(Buffer.from(bytes)); // the bytes belong to the archive
         let resumed = false;
         try {
           yield {
             bytes: stream,
             bytesHandedOver: true,
-            path: ID.test(head.id) ? head.id : `no-id/${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}`,
+            path,
             mime,
             ...(head.started !== undefined ? { sourceTs: head.started } : {}),
             tags: ['chats'],

@@ -122,7 +122,7 @@ the same time as UTC, so they can be off by some hours, and near midnight by one
   older export that has `messages/...` at the top is not read.
 - **A chat with ChatGPT or Claude is read from `conversations.json`** (or `conversations-000.json` and so on). These
   companies do not describe their files and can change them. BackThought stores each chat as it stands in the file, so a
-  later version can read more of it. Of one chat it reads at most 20,000 messages. Claude projects are not imported.
+  later version can read more of it. Of one chat it reads at most 50,000 messages. Claude projects are not imported.
 - **Pictures, videos and other files** of a Facebook, ChatGPT or Claude export or a notes folder are not imported.
 - **A zip file that is packed more than 100 to 1** is refused, as protection against files that are
   made to fill a disk. If your own file has so much repeated text, pack it without compression.
