@@ -6,7 +6,9 @@
  * Everything is a file that the person downloads. BackThought never signs in anywhere and never uses the network.
  */
 import { calendarImporter } from './importers/calendar.js';
+import { chatgptImporter } from './importers/chatgpt.js';
 import { chromeImporter } from './importers/chrome.js';
+import { claudeImporter } from './importers/claude.js';
 import { contactsImporter } from './importers/contacts.js';
 import { facebookImporter, facebookThreads } from './importers/facebook.js';
 import { mailImporter } from './importers/mail.js';
@@ -58,6 +60,32 @@ export const IMPORT_SOURCES: readonly ImportSource[] = Object.freeze([
     importers: [facebookImporter],
     view: facebookThreads,
     automatic: true,
+  },
+  {
+    id: 'chatgpt-chats',
+    label: 'ChatGPT: your chats',
+    steps: [
+      'On chatgpt.com, open "Settings", then "Data controls".',
+      'Next to "Export data", choose "Export", and confirm.',
+      'You get an email with a link when the file is ready. This can take a day or longer.',
+      'Download the .zip file before the link expires. Do not unpack it.',
+    ],
+    files: 'Your chats (conversations.json, or conversations-000.json and so on) in the .zip file from ChatGPT. Pictures and other files are not read',
+    importers: [chatgptImporter],
+    automatic: false,
+  },
+  {
+    id: 'claude-chats',
+    label: 'Claude: your chats',
+    steps: [
+      'On claude.ai, in a web browser or the desktop app, open "Settings", then "Privacy".',
+      'Choose "Export data", and confirm.',
+      'You get an email with a link when the file is ready.',
+      'Download the .zip file before the link expires. Do not unpack it.',
+    ],
+    files: 'Your chats (conversations.json) in the .zip file from Claude. Projects and files are not read, but the text of an attachment that stands in a chat is',
+    importers: [claudeImporter],
+    automatic: false,
   },
   {
     id: 'markdown-notes',

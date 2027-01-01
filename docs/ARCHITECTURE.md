@@ -755,6 +755,10 @@ interface Deriver {
   streaming. Memory stays flat regardless of mbox size. Each stored message keeps its
   leading `From ` separator line (and the event records `body.mbox_separator`), so
   concatenating stored messages reproduces the original file byte for byte.
+- **Lists and chats.** Web history, Facebook messages and the chats of ChatGPT and Claude stand in JSON files that can
+  have hundreds of megabytes. `json-list.ts` reads such a list as a stream and holds one entry. Visits and messages are
+  grouped by day or month (A-77); a chat with an AI app is one item under its own id, so a later export gives a new
+  version of it (A-78, A-80).
 - **Location history.** The predecessor's parser covers the older Takeout formats
   (`Records.json`, Semantic Location History). Newer accounts keep Timeline on the phone
   and export a different file from device settings. The location importer must handle

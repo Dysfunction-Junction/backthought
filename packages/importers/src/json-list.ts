@@ -24,6 +24,8 @@ export type JsonListPart =
 export interface JsonListOptions {
   /** The name of the list. */
   readonly list: string;
+  /** True: the file can also be the list itself, without an object around it. */
+  readonly root?: boolean;
   readonly fields?: readonly string[];
   readonly maxElementBytes: number;
 }
@@ -103,6 +105,7 @@ class Capture {
 
 export async function* readJsonList(source: AsyncIterable<unknown>, options: JsonListOptions): AsyncGenerator<JsonListPart> {
   let at: At = At.Start;
+  let root = false;
   let capture: Capture | undefined;
   let key = '';
   let bom = 0;
@@ -152,7 +155,14 @@ export async function* readJsonList(source: AsyncIterable<unknown>, options: Jso
         }
         let next: At | undefined;
         switch (at) {
-          case At.Start: if (byte === OPEN_OBJECT) next = At.FirstKey; break;
+          case At.Start:
+            if (byte === OPEN_OBJECT) next = At.FirstKey;
+            else if (byte === OPEN_ARRAY && options.root === true) {
+              root = true;
+              next = At.FirstElement;
+              yield { kind: 'list' };
+            }
+            break;
           case At.FirstKey:
           case At.Key:
             if (byte === QUOTE) {
@@ -176,14 +186,14 @@ export async function* readJsonList(source: AsyncIterable<unknown>, options: Jso
           case At.FirstElement:
           case At.Element:
             if (byte === CLOSE_ARRAY && at === At.FirstElement) {
-              next = At.AfterValue;
+              next = root ? At.Done : At.AfterValue;
               break;
             }
             if (byte === COMMA || byte === CLOSE_OBJECT || byte === CLOSE_ARRAY) break;
             at = At.Element;
             capture = new Capture(byte, options.maxElementBytes);
             continue;
-          case At.AfterElement: next = byte === COMMA ? At.Element : byte === CLOSE_ARRAY ? At.AfterValue : undefined; break;
+          case At.AfterElement: next = byte === COMMA ? At.Element : byte === CLOSE_ARRAY ? (root ? At.Done : At.AfterValue) : undefined; break;
           case At.Done: break;
         }
         if (next === undefined) {

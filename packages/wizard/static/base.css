@@ -23,6 +23,7 @@
   --calendar: #34d399;
   --contacts: #fbbf24;
   --messages: #7dd3fc;
+  --chats: #5eead4;
   --calls: #f0abfc;
   --notes: #fde68a;
   --browsing: #fdba74;
@@ -78,6 +79,7 @@ input:focus-visible, select:focus-visible { outline-offset: 0; border-color: var
 .badge.calendar { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.4); color: var(--calendar); }
 .badge.contacts { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); color: var(--contacts); }
 .badge.messages { border-color: var(--messages); color: var(--messages); }
+.badge.chats { border-color: var(--chats); color: var(--chats); }
 .badge.calls { border-color: var(--calls); color: var(--calls); }
 .badge.notes { border-color: var(--notes); color: var(--notes); }
 .badge.browsing { border-color: var(--browsing); color: var(--browsing); }

@@ -1923,6 +1923,7 @@ async function importCommand(ctx: Context): Promise<void> {
       + `${IMPORT_REFUSED_REDACTED_TEXT}: ${summary.itemsRefusedRedacted}.\n`
       + `Parts seen: ${summary.partsCount}. Unrecognised entries: ${summary.unrecognisedEntries}.\n`
       + (summary.collectionsCreated > 0 ? `New collection keys: ${summary.collectionsCreated}.\n` : '')
+      + (summary.skippedByReason.ENTRY_OTHER_KIND ? 'Some of this file comes from another app than the one after --as.\n' : '')
       + (nothingRead(summary) ? 'Nothing in this file could be imported. Is it the right file? `backthought import --help` shows how to name its source.\n' : ''));
   });
 }

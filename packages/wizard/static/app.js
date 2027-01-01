@@ -606,9 +606,10 @@ function showImport(job) {
       : plainError(job.error, 'Try again.'));
     return;
   }
-  const { itemsAdded: added, itemsAlreadyPresent: present, itemsSkipped: skipped, itemsRefusedRedacted: refused } = job.summary ?? {};
+  const { itemsAdded: added, itemsAlreadyPresent: present, itemsSkipped: skipped, itemsRefusedRedacted: refused, skippedByReason: reasons } = job.summary ?? {};
   const nothing = [added, present, skipped, refused].every(value => value === 0);
-  importMessage(IMPORT_STATE.succeeded, nothing ? 'Nothing in this file could be imported. Check that you chose where it comes from, and that it is the right file.'
+  importMessage(IMPORT_STATE.succeeded, reasons?.ENTRY_OTHER_KIND ? 'Some of this file comes from another app. Choose the app that made the file, and import it again.'
+    : nothing ? 'Nothing in this file could be imported. Check that you chose where it comes from, and that it is the right file.'
     : job.staleCopyWarning ? 'Your second copy does not hold these items yet. Bring it up to date soon.' : '');
   const rows = [['Added', added], ['Already in your vault', present], ['Could not be read', skipped], ['Refused, because you erased them before', refused || undefined]];
   $('import-summary').replaceChildren(...rows.filter(([, value]) => Number.isFinite(value)).map(([name, value]) => {

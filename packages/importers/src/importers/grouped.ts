@@ -46,9 +46,24 @@ export interface GroupedSource {
   itemOf(group: ElementGroup): { parts: Buffer[]; path: string; sourceTs?: string };
 }
 
-/** `files`: the parts of one list, in order. One broken part does not hide the next one. */
-export async function* splitGrouped(files: readonly ArchiveEntry[], source: GroupedSource, options?: SplitOptions): AsyncGenerator<RawItem> {
-  const limit = Math.min(MAX_ELEMENT_BYTES, options?.maxItemBytes ?? DEFAULT_MAX_ITEM_BYTES);
+export interface ListSource {
+  readonly source: string;
+  readonly list: string;
+  /** See `JsonListOptions.root`. */
+  readonly root?: boolean;
+  readonly maxElementBytes: number;
+}
+
+export interface ListElement {
+  /** The original bytes: one JSON value in UTF-8. BORROWED, as in `JsonListPart`. */
+  readonly bytes: Buffer;
+  /** Count this element as an error instead. */
+  refuse(code: ItemErrorCode, reason: string): void;
+}
+
+/** The good elements of a list. `files`: its parts, in order. One broken part does not hide the next one. */
+export async function* listElements(files: readonly ArchiveEntry[], source: ListSource, options?: SplitOptions): AsyncGenerator<ListElement> {
+  const limit = Math.min(source.maxElementBytes, options?.maxItemBytes ?? DEFAULT_MAX_ITEM_BYTES);
   const refuse = (entry: ArchiveEntry, code: ItemErrorCode, number: number, reason: string, observedBytes?: number): void => {
     const info = {
       code, source: source.source, entryPath: entry.path, itemPath: `${entry.path}:${number}`, message: `${entry.path}, entry ${number}: ${reason}`,
@@ -57,6 +72,30 @@ export async function* splitGrouped(files: readonly ArchiveEntry[], source: Grou
     if (options?.onItemError === undefined) throw new ItemSkipError(info);
     options.onItemError(info);
   };
+  for (const entry of files) {
+    let number = 0;
+    let lists = false;
+    for await (const part of readJsonList(entry.open(), { list: source.list, root: source.root === true, maxElementBytes: limit })) {
+      if (part.kind === 'list') {
+        lists = true;
+      } else if (part.kind === 'broken') {
+        lists = true;
+        refuse(entry, 'LIST_BROKEN', number + 1, 'The file is damaged or is not complete from here on. What stands before it was read.');
+      } else if (part.kind === 'too-long') {
+        number++;
+        refuse(entry, 'ENTRY_TOO_LONG', number, `The entry is longer than ${limit} bytes.`, part.size);
+      } else if (part.kind === 'element') {
+        number++;
+        const at = number;
+        if (!isUtf8(part.bytes) || !isJsonValue(part.bytes)) refuse(entry, 'ENTRY_NOT_JSON', at, 'The entry is not JSON in UTF-8.');
+        else yield { bytes: part.bytes, refuse: (code, reason) => refuse(entry, code, at, reason) };
+      }
+    }
+    if (!lists) refuse(entry, 'LIST_MISSING', 0, `The file has no list "${source.list}".`);
+  }
+}
+
+export async function* splitGrouped(files: readonly ArchiveEntry[], source: GroupedSource, options?: SplitOptions): AsyncGenerator<RawItem> {
   const groups = new ElementGroups();
   function* items(closed: readonly ElementGroup[]): Generator<RawItem> {
     let handedOver = 0;
@@ -78,29 +117,9 @@ export async function* splitGrouped(files: readonly ArchiveEntry[], source: Grou
     }
   }
   try {
-    for (const entry of files) {
-      let number = 0;
-      let lists = false;
-      for await (const part of readJsonList(entry.open(), { list: source.list, maxElementBytes: limit })) {
-        if (part.kind === 'list') {
-          lists = true;
-        } else if (part.kind === 'broken') {
-          lists = true;
-          refuse(entry, 'LIST_BROKEN', number + 1, 'The file is damaged or is not complete from here on. What stands before it was read.');
-        } else if (part.kind === 'too-long') {
-          number++;
-          refuse(entry, 'ENTRY_TOO_LONG', number, `The entry is longer than ${limit} bytes.`, part.size);
-        } else if (part.kind === 'element') {
-          number++;
-          if (!isUtf8(part.bytes) || !isJsonValue(part.bytes)) {
-            refuse(entry, 'ENTRY_NOT_JSON', number, 'The entry is not JSON in UTF-8.');
-            continue;
-          }
-          const time = source.timeOf(part.bytes);
-          yield* items(groups.add(time?.slice(0, source.keyLength) ?? 'undated', part.bytes, time));
-        }
-      }
-      if (!lists) refuse(entry, 'LIST_MISSING', 0, `The file has no list "${source.list}".`);
+    for await (const { bytes } of listElements(files, { source: source.source, list: source.list, maxElementBytes: MAX_ELEMENT_BYTES }, options)) {
+      const time = source.timeOf(bytes);
+      yield* items(groups.add(time?.slice(0, source.keyLength) ?? 'undated', bytes, time));
     }
     yield* items(groups.finish());
   } finally {

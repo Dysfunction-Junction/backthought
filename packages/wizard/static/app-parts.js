@@ -4,12 +4,12 @@
 const SVG = 'http://www.w3.org/2000/svg';
 
 export const SOURCES = {
-  mail: 'Mail', calendar: 'Calendar', contacts: 'Contacts', messages: 'Messages', calls: 'Calls', notes: 'Notes',
+  mail: 'Mail', calendar: 'Calendar', contacts: 'Contacts', messages: 'Messages', chats: 'AI chats', calls: 'Calls', notes: 'Notes',
   browsing: 'Browsing', documents: 'Documents', other: 'Other',
 };
 /** What an item is. A calendar file is one item with all its events, so it never reads as a single event. */
 const KINDS = {
-  mail: 'Mail', calendar: 'Whole calendar', contacts: 'Contact', messages: 'Messages', calls: 'Call', notes: 'Note',
+  mail: 'Mail', calendar: 'Whole calendar', contacts: 'Contact', messages: 'Messages', chats: 'AI chat', calls: 'Call', notes: 'Note',
   browsing: 'Browsing', documents: 'Document',
 };
 const kindOf = item => KINDS[item.source] ?? 'Item';

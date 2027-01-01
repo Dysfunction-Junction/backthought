@@ -87,6 +87,8 @@ export type { RecordCategory } from './importers/records.js';
 export { CHROME_HISTORY_MIME, CHROME_SOURCE_ID, chromeImporter, formatChromeHistory } from './importers/chrome.js';
 export { FACEBOOK_MESSAGES_MIME, FACEBOOK_SOURCE_ID, facebookImporter, facebookThreads, formatFacebookMessages } from './importers/facebook.js';
 export { formatMarkdown, MARKDOWN_MIME, MARKDOWN_SOURCE_ID, markdownImporter } from './importers/markdown.js';
+export { CHATGPT_MIME, CHATGPT_SOURCE_ID, chatgptImporter, formatChatgptChat } from './importers/chatgpt.js';
+export { CLAUDE_MIME, CLAUDE_SOURCE_ID, claudeImporter, formatClaudeChat } from './importers/claude.js';
 
 export { computeBlobId, deriveCollectionIdKey, loadExistingItemKeys, tombstoneDigest } from './vault-state.js';
 export type { ReadVaultRecordFn } from './vault-state.js';
@@ -101,7 +103,9 @@ import { calendarDeriver } from './importers/calendar.js';
 import { contactsDeriver } from './importers/contacts.js';
 import { mailDeriver } from './importers/mail.js';
 import type { Buffer } from 'node:buffer';
+import { CHATGPT_MIME, formatChatgptChat } from './importers/chatgpt.js';
 import { CHROME_HISTORY_MIME, formatChromeHistory } from './importers/chrome.js';
+import { CLAUDE_MIME, formatClaudeChat } from './importers/claude.js';
 import { FACEBOOK_MESSAGES_MIME, formatFacebookMessages } from './importers/facebook.js';
 import { formatMarkdown, MARKDOWN_MIME } from './importers/markdown.js';
 import { formatRecord, RECORD_MIME } from './importers/records.js';
@@ -126,4 +130,6 @@ export const DESCRIBED_TYPES: ReadonlyMap<string, (bytes: Buffer, truncated: boo
   [CHROME_HISTORY_MIME, formatChromeHistory],
   [FACEBOOK_MESSAGES_MIME, formatFacebookMessages],
   [MARKDOWN_MIME, formatMarkdown],
+  [CHATGPT_MIME, formatChatgptChat],
+  [CLAUDE_MIME, formatClaudeChat],
 ]);

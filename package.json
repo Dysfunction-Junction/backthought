@@ -14,6 +14,7 @@
     "check:limits-sync": "node scripts/check-limits-sync.mjs",
     "check:no-bare-node": "node scripts/check-no-bare-node-spawn.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
+    "check:release-notes": "node scripts/release-notes.mjs",
     "check:runtime-dependencies": "node scripts/check-runtime-dependencies.mjs"
   },
   "devDependencies": {

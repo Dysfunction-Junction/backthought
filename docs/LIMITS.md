@@ -107,20 +107,23 @@ the same time as UTC, so they can be off by some hours, and near midnight by one
   web history or chat adds the new days and months. A day or month that was not complete in the
   first export is then there twice: once as it was, and once complete. BackThought never changes
   an item that is stored. A Facebook chat whose title or members changed is there twice as a whole.
-- **Of a line of a records file, only the version that was imported last is shown.** The vault keeps the older ones,
+- **Of a line of a records file, and of a chat with ChatGPT or Claude, only the version that was imported last is shown.** The vault keeps the older ones,
   so they still take space and can be read with your passphrase by other programs. BackThought cannot tell which of two
   files is newer: an older file that you import later puts its older texts in front.
 - **Days and months are in UTC.** A web visit or message near midnight can be in the item of the
   day or month before or after.
 - **Errors are counted.** A part of a file that is damaged or too long is not stored, and the
-  import shows how many there were. The limit is 8 MiB for a line of a records file and 1 MiB for
-  a web visit or chat message.
+  import shows how many there were. The limit is 8 MiB for a line of a records file or a
+  chat with ChatGPT or Claude, and 1 MiB for a web visit or a Facebook message.
 - **Search holds the first 1 MiB of text of one item**, and at most 1,024 pieces of 800 characters.
   Of one web visit it holds 2,000 characters of the title and 500 of the address. The vault holds
   all of it.
 - **Facebook messages are read from one folder layout only:** `your_facebook_activity/messages/...`. An
   older export that has `messages/...` at the top is not read.
-- **Pictures, videos and other files** of a Facebook export or a notes folder are not imported.
+- **A chat with ChatGPT or Claude is read from `conversations.json`** (or `conversations-000.json` and so on). These
+  companies do not describe their files and can change them. BackThought stores each chat as it stands in the file, so a
+  later version can read more of it. Of one chat it reads at most 20,000 messages. Claude projects are not imported.
+- **Pictures, videos and other files** of a Facebook, ChatGPT or Claude export or a notes folder are not imported.
 - **A zip file that is packed more than 100 to 1** is refused, as protection against files that are
   made to fill a disk. If your own file has so much repeated text, pack it without compression.
 

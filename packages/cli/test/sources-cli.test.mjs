@@ -73,3 +73,38 @@ test('Markdown notes arrive only when chosen, with their markup and file name', 
   assert.equal((await h.json(['search', 'Garden plan.md'])).results.length, 1, 'found by its file name');
   assert.ok((await h.json(['timeline', '--undated'])).items.some(item => item.title === 'Empty'));
 });
+
+test('chats of ChatGPT and Claude: a longer chat replaces the earlier one, a redaction covers both, and code stays', async t => {
+  const h = await home(t);
+  const at = Date.parse('2024-03-10T08:30:00Z') / 1000;
+  const gpt = (id, ...texts) => ({
+    title: `Chat ${id}`, create_time: at, update_time: at + texts.length, conversation_id: id, current_node: String(texts.length),
+    mapping: Object.fromEntries(texts.map((text, i) => [String(i + 1), { parent: String(i), message: { author: { role: i % 2 ? 'assistant' : 'user' }, create_time: at + i * 60, content: { content_type: 'text', parts: [text] } } }])),
+  });
+  const claude = (uuid, ...texts) => ({ uuid, name: `Chat ${uuid}`, created_at: '2023-05-06T07:08:09.123456Z', updated_at: '2023-05-06T07:08:09.123456Z',
+    chat_messages: texts.map((text, i) => ({ sender: i % 2 ? 'assistant' : 'human', created_at: '2023-05-06T07:08:09.123456Z', text, content: [{ type: 'text', text }] })) });
+  const as = ['--as', 'chatgpt-chats'];
+  assert.deepEqual(await h.load({ 'conversations.json': [gpt('a', 'first brindlewick')] }), [0, 0, 0, 1], 'only when chosen');
+  assert.deepEqual(await h.load({ 'conversations.json': [gpt('a', 'first brindlewick'), gpt('b', 'other brindlewick')], 'chat.html': 'x' }, ...as), [2, 0, 0, 1]);
+  const longer = { 'conversations-000.json': [gpt('b', 'other brindlewick')], 'conversations-001.json': [gpt('a', 'first brindlewick', 'Use <div class="x"> here.')] };
+  assert.deepEqual(await h.load(longer, ...as), [1, 1, 0, 0]);
+  assert.deepEqual(await h.load(longer, ...as), [0, 2, 0, 0]);
+  assert.deepEqual(await h.load({ 'conversations.json': [claude('a', 'claude brindlewick')] }, '--as', 'claude-chats'), [1, 0, 0, 0]);
+  assert.deepEqual(await h.load({ 'conversations.json': [claude('a', 'claude brindlewick')] }, ...as), [0, 0, 1, 0], 'the wrong app');
+
+  const list = async () => (await h.json(['timeline'])).items.map(item => [item.source, item.title, item.itemDate]);
+  const both = [['chatgpt/chats', 'Chat a', '2024-03-10T08:30:00.000Z'], ['chatgpt/chats', 'Chat b', '2024-03-10T08:30:00.000Z'], ['claude/chats', 'Chat a', '2023-05-06T07:08:09.000Z']];
+  assert.deepEqual((await list()).sort(), both);
+  await h.json(['index', 'rebuild']);
+  assert.deepEqual((await list()).sort(), both);
+  const { results } = await h.json(['search', 'brindlewick', '--source', 'chatgpt/chats']);
+  assert.equal(results.length, 2);
+  const chat = results.find(item => item.title === 'Chat a');
+  assert.match((await h.json(['show', chat.itemId])).text, /\n\n2024-03-10 08:30 You: first brindlewick\n\n2024-03-10 08:31 ChatGPT: Use <div class="x"> here\.$/u);
+
+  const seq = String(chat.eventSeq);
+  const { redactions } = await h.json(['redact', seq, '--confirm', seq]);
+  assert.equal(redactions.length, 2, 'the shorter version too');
+  await h.json(['index', 'rebuild']);
+  assert.deepEqual((await list()).sort(), both.slice(1));
+});

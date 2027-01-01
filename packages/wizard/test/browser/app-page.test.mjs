@@ -213,7 +213,7 @@ test('keyboard: Tab goes through the three columns in order, Enter opens, Escape
       return node.id === 'reader' ? 'reader' : node.classList.contains('entry') ? 'entry' : node.getAttribute('aria-label') ?? node.textContent;
     }));
   }
-  assert.deepEqual(order, ['Search', 'Timeline', 'Import', 'Everything', 'Mail', 'Calendar', 'Contacts', 'Messages',
+  assert.deepEqual(order, ['Search', 'Timeline', 'Import', 'Everything', 'Mail', 'Calendar', 'Contacts', 'Messages', 'AI chats',
     'Calls', 'Notes', 'Browsing', 'Documents', 'Other', 'Hide sensitive records', 'Lock now', 'Search what you imported', 'Search', 'Dates', 'Best match', 'Newest first', 'entry', 'entry', 'entry', 'reader', order.at(-1)]);
   await page.openItem('That bread recipe');
   assert.equal(await page.js('document.activeElement.textContent'), 'That bread recipe');

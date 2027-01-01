@@ -138,21 +138,29 @@ internet. The Import screen shows the steps for each source.
 |---|---|---|
 | Google | `google-takeout` | Mail, Calendar, Contacts and Chrome history, from takeout.google.com |
 | Facebook messages | `facebook-messages` | The messages, from an export in JSON format |
+| ChatGPT | `chatgpt-chats` | Your chats, from the export of your data |
+| Claude | `claude-chats` | Your chats, from the export of your data |
 | Notes in Markdown files | `markdown-notes` | The `.md` files in a `.zip` of your notes folder, for example from Obsidian |
 | Records file | `backthought-records` | A file that another program made (see below) |
 
 ```sh
 backthought import /path/to/takeout.zip
 backthought import /path/to/notes.zip --as markdown-notes
+backthought import /path/to/chatgpt.zip --as chatgpt-chats
 ```
 
-Without `--as`, BackThought recognises every source except Markdown notes by itself. You can import the same
+Without `--as`, BackThought recognises Google, Facebook and a records file by itself. Name the source for the others. You can import the same
 file twice: nothing is added the second time. After an import you see how many items were added, were already
 there, were refused or could not be read.
 
 - **Chrome history:** one item for each day.
 - **Facebook messages:** one item for each chat and month. Chats with end-to-end encryption can be missing from
   the file that Facebook gives you.
+- **ChatGPT and Claude:** one item for each chat, with the date on which it began. Export again later and import the new
+  file: a chat that is longer replaces the earlier one in search and the timeline. You see what you and the app said,
+  the code and documents that it wrote, and the text of pasted attachments. What the app thought, and the web pages and results that its
+  tools sent back, stay in the stored chat and are not shown or searched. A ChatGPT chat in which you edited a question
+  shows the branch that ChatGPT shows, and below it the other versions.
 - **Markdown notes:** one item for each note. The title is its first heading or its file name. It has a date only
   when `date` or `created` stands at the top of the note, between two lines with `---`.
 
@@ -259,7 +267,7 @@ backthought show 42
 
 The timeline shows 50 items at a time and then prints the `--before` value for the next page.
 `--undated` also lists items without a date, at the end. `show` prints the readable text. It
-removes HTML from mail, calendar and contact items, and keeps a plain text item or a Markdown note as it was written.
+removes HTML from mail, calendar and contact items, and keeps a plain text item, a Markdown note and a chat with ChatGPT or Claude as it was written.
 An all-day calendar event shows its days, with the last day included. A calendar time that ends in
 `Z` is UTC; any other is the local time that the calendar holds, with its time zone when it names one.
 The timeline and the date filters still [read such a time as UTC](LIMITS.md#5-calendar-times).

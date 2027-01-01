@@ -19,6 +19,7 @@ const SOURCES = {
   calendar: ['google-takeout/calendar'],
   contacts: ['google-takeout/contacts', 'records/contacts'],
   messages: ['facebook/messages', 'records/messages'],
+  chats: ['chatgpt/chats', 'claude/chats'],
   calls: ['records/calls'],
   notes: ['notes/markdown', 'records/notes'],
   browsing: ['google-takeout/chrome', 'records/browsing'],

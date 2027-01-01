@@ -38,6 +38,7 @@
 .dot.calendar { background: var(--calendar); }
 .dot.contacts { background: var(--contacts); }
 .dot.messages { background: var(--messages); }
+.dot.chats { background: var(--chats); }
 .dot.calls { background: var(--calls); }
 .dot.notes { background: var(--notes); }
 .dot.browsing { background: var(--browsing); }
@@ -47,6 +48,7 @@
 .source.calendar { color: var(--calendar); }
 .source.contacts { color: var(--contacts); }
 .source.messages { color: var(--messages); }
+.source.chats { color: var(--chats); }
 .source.calls { color: var(--calls); }
 .source.notes { color: var(--notes); }
 .source.browsing { color: var(--browsing); }

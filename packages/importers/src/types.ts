@@ -35,7 +35,9 @@ export type ItemErrorCode =
   | 'LIST_MISSING'
   | 'LIST_BROKEN'
   | 'ENTRY_TOO_LONG'
-  | 'ENTRY_NOT_JSON';
+  | 'ENTRY_NOT_JSON'
+  /** A-80: an entry that is JSON, but no chat of the chosen app. */
+  | 'ENTRY_OTHER_KIND';
 
 /** Structured record of a single skipped or malformed item encountered during import. */
 export interface ItemErrorInfo {

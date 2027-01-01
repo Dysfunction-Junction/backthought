@@ -189,6 +189,25 @@ export function arrayElements(bytes: Buffer, span: JsonSpan): Iterable<JsonSpan>
   })();
 }
 
+/** The key and the value of each field of an object, one at a time. `span` must come from a checked document; undefined: it is no object. */
+export function objectEntries(bytes: Buffer, span: JsonSpan): Iterable<readonly [key: JsonSpan, value: JsonSpan]> | undefined {
+  if (bytes[span.start] !== OPEN_OBJECT) return undefined;
+  return (function* entries() {
+    let at = space(bytes, span.start + 1);
+    if (bytes[at] === CLOSE_OBJECT) return;
+    for (;;) {
+      const nameStart = space(bytes, at);
+      const name = { start: nameStart, end: string(bytes, nameStart) };
+      const start = space(bytes, key(bytes, nameStart));
+      const end = value(bytes, start);
+      yield [name, { start, end }] as const;
+      at = space(bytes, end);
+      if (bytes[at] !== COMMA) return;
+      at++;
+    }
+  })();
+}
+
 /** The string in a span, without half characters. Undefined: the span is missing or holds something else. */
 export function stringOf(bytes: Buffer, span: JsonSpan | undefined): string | undefined {
   if (span === undefined || bytes[span.start] !== QUOTE) return undefined;

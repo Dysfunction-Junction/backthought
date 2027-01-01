@@ -246,6 +246,44 @@ try {
     results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
   }
 
+  // 3e. Chats with AI apps (A-80) near the 8 MiB limit, in the forms that cost the most: one long answer, letters that
+  // take two bytes each in memory, as many messages as are read, tiny nodes, and many parts in one message.
+  const said = (role, text) => `"message":{"author":{"role":"${role}"},"create_time":1710059400.5,"content":{"content_type":"text","parts":[${text}]}}`;
+  const gpt = (id, mapping, current = '1') => `{"title":"TEST ONLY ${id}","create_time":1710059400.5,"update_time":1710059500,"conversation_id":"${id}","current_node":"${current}","mapping":{${mapping}}}`;
+  const chain = (count, text) => Array.from({ length: count }, (_, i) => `"${i + 1}":{"parent":"${i}",${said(i % 2 ? 'assistant' : 'user', JSON.stringify(text))}}`).join(',');
+  const chats = [
+    gpt('long', `"1":{${said('user', JSON.stringify('velmoquist '.repeat(750_000)))}}`),
+    gpt('wide', `"1":{${said('user', JSON.stringify(`velmoquist ${'\u4e16\u754c '.repeat(1_150_000)}`))}}`),
+    gpt('many', chain(55_000, 'velmoquist'), '55000'),
+    gpt('nodes', `"1":{${said('user', '"velmoquist"')}},${Array.from({ length: 600_000 }, (_, i) => `"n${i}":{}`).join(',')}`),
+    gpt('parts', `"1":{${said('user', `"velmoquist"${',""'.repeat(2_600_000)}`)}}`),
+    ...Array.from({ length: SMOKE ? 20 : 2_000 }, (_, i) => gpt(`short-${i}`, chain(8, `velmoquist ${i} ${'word '.repeat(i % 400)}`), '8')),
+    ...Array.from({ length: 5 }, (_, i) => gpt(`more-${i}`, chain(30, `velmoquist ${i} ${'caf\u00e9 '.repeat(38_000)}`), '30')),
+  ];
+  const chatsArchive = join(root, 'chats.zip');
+  await writeZipArchive(chatsArchive, [{ path: 'conversations.json', data: Buffer.from(`[${chats.join(',')}]`, 'utf8'), compression: 'store' }]);
+  for (const [credential, flag, secret, base] of [['recovery', '--recovery-key-stdin', recoveryKey, homeRec], ['passphrase', '--passphrase-stdin', PASSPHRASE, homePass]]) {
+    const home = join(root, `home-chats-${credential}`);
+    cpSync(base, home, { recursive: true });
+    const cli = argv => {
+      const result = measureCliPeakRss([...argv, '--vault', home, flag, '--json'], { stdin: secret + '\n' });
+      assert.equal(result.status, 0, `${argv[0]} (chats, ${credential}) failed: ${result.stderr}`);
+      return result;
+    };
+    const imported = cli(['import', chatsArchive, '--as', 'chatgpt-chats']);
+    const { itemsAdded, itemsSkipped } = JSON.parse(imported.stdout);
+    assert.deepEqual([itemsAdded, itemsSkipped], [chats.length, 0]);
+    results.push(checkMeasurement('import', credential, imported));
+    const listed = JSON.parse(cli(['timeline', '--limit', '1000', '--source', 'chatgpt/chats']).stdout).items;
+    for (const id of ['long', 'wide', 'many', 'nodes', 'parts']) {
+      const hits = JSON.parse(cli(['search', `"TEST ONLY ${id}"`, '--fts', '--limit', '5']).stdout).results;
+      const found = hits.find(item => item.title === `TEST ONLY ${id}`);
+      assert.ok(found && listed.length > 0, `the chat ${id} is found`);
+      results.push(checkMeasurement('show', credential, cli(['show', found.itemId])));
+    }
+    results.push(checkMeasurement('index-rebuild', credential, cli(['index', 'rebuild'])));
+  }
+
   // 4. index rebuild (passphrase, then recovery)
   const rebuildPass = measureCliPeakRss(['index', 'rebuild', '--vault', homePass, '--passphrase-stdin'], {
     stdin: PASSPHRASE + '\n',

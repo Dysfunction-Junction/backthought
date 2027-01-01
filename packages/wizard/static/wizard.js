@@ -889,6 +889,7 @@ function renderImportSummary(summary) {
   addRow(dl, 'Items added', String(summary.itemsAdded ?? 0));
   addRow(dl, 'Already present', String(summary.itemsAlreadyPresent ?? 0));
   addRow(dl, 'Could not be read', String(summary.itemsSkipped ?? 0));
+  if (summary.skippedByReason?.ENTRY_OTHER_KIND) addRow(dl, 'Made by another app', 'Choose the app that made the file, and import it again.');
   if (summary.itemsRefusedRedacted) addRow(dl, 'Refused, because you erased them before', String(summary.itemsRefusedRedacted));
   addRow(dl, 'Parts read', String(summary.partsCount ?? 0));
   dl.hidden = false;
