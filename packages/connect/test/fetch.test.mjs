@@ -217,3 +217,23 @@ test('a calendar that was taken back does not stop the others', async t => {
   assert.deepEqual([sources.calendar.counts.calendarsRefused, sources.calendar.counts.written], [1, 3]);
   assert.equal(google.requests(calendarPath).length, 3);
 });
+
+test('at most one mail is in memory: the largest one, and many together', async t => {
+  const google = await fakeGoogle(t);
+  google.calendar('work');
+  const report = `data:text/javascript,${encodeURIComponent("process.on('exit', () => process.stderr.write(`peak ${process.resourceUsage().maxRSS}\\n`))")}`;
+  const peak = async me => {
+    const result = await me.fetchOnce({ nodeArgs: ['--import', report] });
+    ok(result);
+    return Number(/peak (\d+)/u.exec(result.stderr)[1]) / 1024;
+  };
+  const empty = await peak(account(t, google));
+  for (let i = 0; i < 9; i++) google.mail(`many${i}`, { date: ago(1), raw: Buffer.alloc(5 * 1024 * 1024, 'filling text ') });
+  const many = await peak(account(t, google));
+  google.mails.clear();
+  google.mail('largest', { date: ago(1), raw: Buffer.alloc(48 * 1024 * 1024, 'filling text ') });
+  const largest = await peak(account(t, google));
+  t.diagnostic(`peak ${Math.round(empty)} MiB without mail, ${Math.round(many)} MiB with 9 mails of 5 MiB, ${Math.round(largest)} MiB with one of 48 MiB`);
+  // The answer with the largest mail has 64 MiB. It is there twice for a moment: as it arrives, and as one piece.
+  assert.ok(many < 260 && largest < 300);
+});

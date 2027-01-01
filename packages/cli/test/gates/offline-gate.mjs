@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { writeMultiPartTakeoutFolder } from 'importers/fixtures';
+import { writeMultiPartTakeoutFolder, writeZipArchive } from 'importers/fixtures';
 import { BIN, cleanChildEnv, cleanupDir } from './peak-rss.mjs';
 
 const PRELOAD_URL = pathToFileURL(fileURLToPath(new URL('./offline-preload.mjs', import.meta.url))).href;
@@ -68,6 +68,16 @@ try {
     mailMessages: 6,
   });
 
+  // A-82: the file of a connected account is read here too, and never fetched here.
+  const accountFile = join(root, 'account.zip');
+  const inAccount = `backthought-account/v1/google/${'ab'.repeat(16)}`;
+  await writeZipArchive(accountFile, [
+    { path: `${inAccount}/calendar.jsonl`, data: Buffer.from(`${JSON.stringify({ calendar: 'cd'.repeat(16), event: { id: 'e1', summary: 'Synthetic event', htmlLink: 'https://www.google.com/calendar/x' }, name: 'Work' })}\n`) },
+    { path: `${inAccount}/contacts.jsonl`, data: Buffer.from(`${JSON.stringify({ resourceName: 'people/c1', names: [{ displayName: 'Synthetic person' }], urls: [{ value: 'https://example.com/' }] })}\n`) },
+    { path: `${inAccount}/mail/a1.eml`, data: Buffer.from('Subject: Synthetic mail\r\n\r\nhttps://example.com/\r\n') },
+    { path: `${inAccount}/mail.jsonl`, data: Buffer.from('{"id":"a1","labels":["inbox"]}\n') },
+  ]);
+
   // 3. Run init, import, and search under the offline preload (both OS).
   const home = join(root, 'home');
   const attemptLog = join(root, 'attempts.log');
@@ -87,6 +97,13 @@ try {
   assert.equal(imp.status, 0, `import failed: ${imp.stderr}`);
   const summary = JSON.parse(imp.stdout);
   assert.ok(summary.itemsAdded >= 10, `expected >= 10 imported items, got ${summary.itemsAdded}`);
+
+  const fromAccount = runNode(['--import', PRELOAD_URL, BIN, 'import', accountFile, '--vault', home, '--passphrase-stdin', '--json'], {
+    stdin: PASSPHRASE + '\n',
+    env: offlineEnv,
+  });
+  assert.equal(fromAccount.status, 0, `import of an account file failed: ${fromAccount.stderr}`);
+  assert.equal(JSON.parse(fromAccount.stdout).itemsAdded, 3);
 
   const search = runNode(['--import', PRELOAD_URL, BIN, 'search', 'Synthetic', '--vault', home, '--passphrase-stdin', '--json'], {
     stdin: PASSPHRASE + '\n',
@@ -134,6 +151,7 @@ try {
     for (const [step, cliArgs] of [
       ['init', ['init', '--vault', straceHome, '--passphrase-stdin']],
       ['import', ['import', archiveDir, '--vault', straceHome, '--passphrase-stdin', '--json']],
+      ['import-account', ['import', accountFile, '--vault', straceHome, '--passphrase-stdin', '--json']],
       ['search', ['search', 'Synthetic', '--vault', straceHome, '--passphrase-stdin', '--json']],
       ['timeline', ['timeline', '--undated', '--vault', straceHome, '--passphrase-stdin', '--json']],
       ['show', ['show', hits[0].itemId, '--vault', straceHome, '--passphrase-stdin', '--json']],
