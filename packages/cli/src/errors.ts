@@ -236,6 +236,40 @@ export function isRecoveryFormatError(error: unknown): boolean {
   return error instanceof Error && error.name === 'Error' && RECOVERY_FORMAT.has(error.message);
 }
 
+/** The primary result code of an error from `node:sqlite` (a number) or from the encrypted engine (a name). */
+function sqliteResult(error: unknown): string | undefined {
+  const { code, errcode } = (error ?? {}) as { code?: unknown; errcode?: unknown };
+  if (code === 'ERR_SQLITE_ERROR' && typeof errcode === 'number') return SQLITE_RESULTS[errcode & 0xff] ?? 'OTHER';
+  return typeof code === 'string' ? /^SQLITE_([A-Z]+)/u.exec(code)?.[1] : undefined;
+}
+const SQLITE_RESULTS: Readonly<Record<number, string>> = {
+  3: 'PERM', 5: 'BUSY', 6: 'LOCKED', 8: 'READONLY', 10: 'IOERR', 11: 'CORRUPT', 13: 'FULL', 14: 'CANTOPEN', 26: 'NOTADB',
+};
+
+/**
+ * A raw SQLite error: the catalog and the lock of the index have no error type of their own. `index rebuild` needs both, so
+ * it cannot repair them; without the folder it makes a new index from the vault. Other results stay unknown errors.
+ */
+function mapDatabaseError(error: unknown): MappedError | undefined {
+  const { lockFile } = (error ?? {}) as { lockFile?: unknown };
+  switch (sqliteResult(error)) {
+    case 'CORRUPT': case 'NOTADB':
+      if (typeof lockFile === 'string') {
+        return { code: 'FILE', message: `the lock file \`${lockFile}\` of the vault is damaged; it holds no data: delete it and try again`, exit: 2 };
+      }
+      return { code: 'INDEX_DAMAGED', message: 'the search index is damaged; rename the folder `index` in the '
+        + 'BackThought folder, then run `backthought index rebuild`', exit: 2 };
+    case 'BUSY': case 'LOCKED':
+      return { code: 'BUSY', message: 'another program is using the vault or the search index; try again later', exit: 2 };
+    case 'FULL':
+      return { code: 'IO', message: 'the disk is full', exit: 2 };
+    case 'PERM': case 'READONLY': case 'IOERR': case 'CANTOPEN':
+      return { code: 'IO', message: 'a database file in the BackThought folder could not be read or written', exit: 2 };
+    default:
+      return undefined;
+  }
+}
+
 /** Map any thrown value to one short line. Never reads `error.message` into the output. */
 export function mapError(
   error: unknown, context: { erasedInImport?: boolean; erasedTarget?: boolean } = {},
@@ -300,6 +334,8 @@ export function mapError(
   if (typeof errno === 'string' && /^E[A-Z0-9]+$/u.test(errno)) {
     return { code: 'IO', message: `a file operation failed (${errno})`, exit: 2 };
   }
+  const database = mapDatabaseError(error);
+  if (database !== undefined) return database;
   return { code: 'INTERNAL', message: 'an unexpected internal error occurred; run again with --debug for details', exit: 2 };
 }
 

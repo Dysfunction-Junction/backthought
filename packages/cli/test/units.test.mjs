@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { join, parse as parsePath, resolve } from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT_TIMEOUTS, parseCommandLine } from '../dist/args.js';
@@ -14,6 +14,7 @@ import {
   chunkPlainText, DERIVER_VERSION, itemText, loadProjection, MAX_DERIVE_BYTES, MAX_TEXT_BYTES,
 } from '../dist/derive.js';
 import { CliError, debugText, errorLine, mapError } from '../dist/errors.js';
+import { homeSystemError } from '../dist/files.js';
 import { acquireLock, isProcessAlive } from '../dist/lock.js';
 // A-51 (AR-2): the home lock's rank (tested at the end of this file).
 import { heldLockNames } from 'vault';
@@ -298,6 +299,11 @@ test('error mapping: typed codes give one fixed line; messages of library errors
     [Object.assign(new Error(marker), { code: 'ENOSPC' }), 'IO'],
     [new Error('Invalid recovery key format.'), 'RECOVERY_KEY_FORMAT'], [new TypeError(marker), 'INTERNAL'],
     [new CliError('TIMEOUT', 'passed its limit'), 'TIMEOUT'],
+    ...[[11, 'INDEX_DAMAGED'], [267, 'INDEX_DAMAGED'], [26, 'INDEX_DAMAGED'], [1, 'INTERNAL'], [5, 'BUSY'], [13, 'IO'], [10, 'IO'], [19, 'INTERNAL']]
+      .map(([errcode, code]) => [Object.assign(new Error(marker), { code: 'ERR_SQLITE_ERROR', errcode }), code]),
+    [Object.assign(new Error(marker), { code: 'SQLITE_CORRUPT' }), 'INDEX_DAMAGED'], [Object.assign(new Error(marker), { code: 'SQLITE_IOERR_READ' }), 'IO'],
+    [Object.assign(new Error(marker), { code: 'SQLITE_ERROR' }), 'INTERNAL'],
+    [Object.assign(new Error(marker), { code: 'SQLITE_CONSTRAINT' }), 'INTERNAL'],
   ];
   for (const [error, code] of cases) {
     const mapped = mapError(error);
@@ -311,6 +317,16 @@ test('error mapping: typed codes give one fixed line; messages of library errors
     /a collection in this archive was erased; it is not imported again/u);
   const debug = debugText(new Error('contains TEST ONLY secret value and line2'), ['TEST ONLY secret value\nline2']);
   assert.ok(!debug.includes('TEST ONLY secret value') && !debug.includes('line2'));
+});
+
+test('a system error about `<home>-drop` beside the home is not one about the home', () => {
+  const home = join(tmpdir(), 'made-up', 'home');
+  const error = path => Object.assign(new Error(`EBUSY: resource busy or locked, open '${path}'`), { code: 'EBUSY', syscall: 'open', path });
+  for (const path of [home, join(home, 'vault', 'x')]) {
+    assert.equal(homeSystemError(error(path), home)?.code, 'IO');
+    assert.equal(homeSystemError(Object.assign(error(path), { path: undefined }), home)?.code, 'IO', 'from the message alone');
+  }
+  assert.equal(homeSystemError(error(join(`${home}-drop`, 'a.zip')), home), undefined);
 });
 
 test('lock: exclusive, BUSY names the holder, stale lock of a dead process is recovered, other host is never stale', t => {

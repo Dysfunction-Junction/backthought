@@ -76,6 +76,14 @@ function inside(path: string, home: string): boolean {
   return p === h || p.startsWith(h.endsWith(sep) ? h : h + sep);
 }
 
+/** `<home>-drop` beside the home begins with the same letters, and is not the home. */
+function quotesHome(message: string, home: string): boolean {
+  for (let at = message.indexOf(home); at !== -1; at = message.indexOf(home, at + 1)) {
+    if (home.endsWith(sep) || /^(?:$|[\\/'"\s])/u.test(message.slice(at + home.length))) return true;
+  }
+  return false;
+}
+
 /**
  * The fixed-text replacement for a Node system error about the home folder or anything below it (its `path` or
  * `dest` is inside `home`, or its message quotes `home`), else undefined. The command bodies use it as a last line of
@@ -84,7 +92,7 @@ function inside(path: string, home: string): boolean {
 export function homeSystemError(error: unknown, home: string): CliError | undefined {
   if (!isSystemError(error)) return undefined;
   const { path, dest, message } = error as { path?: unknown; dest?: unknown; message: string };
-  const quotes = [path, dest].some(value => typeof value === 'string' && inside(value, home)) || message.includes(home);
+  const quotes = [path, dest].some(value => typeof value === 'string' && inside(value, home)) || quotesHome(message, home);
   return quotes ? fixedFileError(error) : undefined;
 }
 

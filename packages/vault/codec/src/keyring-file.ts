@@ -31,6 +31,8 @@ export function acquireWriterLock(path: string): DatabaseSync {
     return lock;
   } catch (error) {
     lock.close();
+    // SQLite does not name the file, and the repair of a damaged lock differs from that of the index.
+    if (error instanceof Error) Object.assign(error, { lockFile: basename(path) });
     throw error;
   }
 }
