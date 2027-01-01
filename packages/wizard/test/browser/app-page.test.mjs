@@ -630,8 +630,9 @@ test('A-79: "Open BackThought" in the setup opens the app without the passphrase
   await page.until("location.pathname === '/app' && document.getElementById('shell')?.hidden === false", 'the app page, open');
   await page.search('minutes');
   assert.ok((await page.titles()).length > 0);
-  await page.js('location.reload()');
-  await page.until("document.getElementById('shell')?.hidden === true && !document.getElementById('unlock').disabled", 'the lock screen');
+  // The page that leaves locks itself too: its mark tells it from the new one.
+  await page.js("window.leaving = true; location.reload()");
+  await page.until("!window.leaving && document.readyState === 'complete' && document.getElementById('shell')?.hidden === true && !document.getElementById('unlock').disabled", 'the lock screen');
   assertEmpty(await lockedText(page));
 });
 

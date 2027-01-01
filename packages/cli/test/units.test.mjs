@@ -97,8 +97,11 @@ test('ruling 5b: the launcher checks the platform before the program loads (fake
 test('location rule: --vault, then BACKTHOUGHT_HOME, then <home>/BackThought', () => {
   assert.equal(resolveHome('somewhere', { BACKTHOUGHT_HOME: 'other' }), resolve('somewhere'));
   assert.equal(resolveHome(undefined, { BACKTHOUGHT_HOME: 'other' }), resolve('other'));
-  assert.equal(resolveHome(undefined, { BACKTHOUGHT_HOME: '' }), join(homedir(), 'BackThought'));
-  assert.equal(resolveHome(undefined, {}), join(homedir(), 'BackThought'));
+  // An installed BackThought can have a pointer file on this computer: look for it in a folder that does not exist.
+  const none = resolve('no-such-folder');
+  const noPointer = { LOCALAPPDATA: none, XDG_CONFIG_HOME: none };
+  assert.equal(resolveHome(undefined, { ...noPointer, BACKTHOUGHT_HOME: '' }), join(homedir(), 'BackThought'));
+  assert.equal(resolveHome(undefined, noPointer), join(homedir(), 'BackThought'));
   // BACKTHOUGHT_HOME is not a secret-looking name: the guard accepts it.
   assert.equal(parse(['vault', 'verify'], { BACKTHOUGHT_HOME: 'x' }).command, 'vault verify');
 });
