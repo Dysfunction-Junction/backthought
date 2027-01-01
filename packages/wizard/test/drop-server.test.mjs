@@ -366,6 +366,67 @@ it('the way from the setup to the app page: imports begin right after the app pa
   }
 });
 
+it('an unlock takes the pause away and looks at once, without the timer', async t => {
+  const h = await open(t, { held: true, dropTimes: { lookMs: 60_000, settleMs: 150, quietMs: 0 } });
+  await put(h.folder, 'a.zip', [record('a', 'Lantern')]);
+  await h.post('/api/drop/look');
+  await h.importing();
+  await h.post('/api/import/cancel', { jobId: (await h.job()).job.jobId });
+  await until(async () => (await h.drop()).current === null, 'the stop');
+  h.release();
+  assert.equal((await h.drop()).paused, 'You stopped the import.');
+  await h.post('/api/lock');
+  assert.equal((await h.post('/api/unlock', { passphrase: DEMO_PASSPHRASE })).json.ok, true);
+  await gone(h, 'a.zip');
+});
+
+it('the app page that arrives from the setup looks at once, without the timer', async t => {
+  const h = await open(t, { handoverMs: 60_000, dropTimes: { lookMs: 60_000, settleMs: 150, quietMs: 0 } });
+  assert.equal((await h.post('/api/open-app')).json.ok, true);
+  await put(h.folder, 'a.zip', [record('a', 'Lantern')]);
+  await h.post('/api/drop/look'); // the handover stops this look and its second one, so the file is known and settled
+  await none(h);
+  assert.equal((await h.post('/api/arrive', {}, randomBytes(16).toString('hex'))).json.ok, true);
+  await gone(h, 'a.zip');
+});
+
+it('no import begins while the recovery key is checked', async t => {
+  const h = await open(t, { dropTimes: { lookMs: 5, settleMs: 20, quietMs: 0 } });
+  const check = h.post('/api/step/3/verify-recovery', { recoveryKey: 'made up, and wrong' });
+  let checking = true;
+  void check.then(() => { checking = false; });
+  await until(() => h.server.children.running === 1, 'the check');
+  await put(h.folder, 'a.zip', [record('a', 'Lantern')]);
+  for (; checking; await sleep(5)) assert.equal(h.server.children.hasProtectedRunning, false, 'no import beside the check');
+  await gone(h, 'a.zip');
+});
+
+it('a read that waits for its turn comes before the next import', async t => {
+  const h = await open(t, { dropTimes: { lookMs: 1, settleMs: 50, quietMs: 0 } });
+  for (let i = 0; i < 3; i++) {
+    const first = h.post('/api/search', { query: 'kitchen' });
+    await until(() => h.server.children.running === 1, 'the first read');
+    const second = h.post('/api/timeline');
+    await put(h.folder, `a${i}.zip`, [record(`a${i}`, 'Lantern')]);
+    assert.equal((await first).json.ok, true);
+    const { json } = await second;
+    assert.equal(json.ok, true, json.code);
+    await gone(h, `a${i}.zip`);
+    await until(async () => (await h.drop()).current === null, 'the end');
+  }
+});
+
+it('a step that an automatic import refuses says why', async t => {
+  const h = await open(t, { held: true });
+  await put(h.folder, 'a.zip', [record('a', 'Lantern')]);
+  await h.importing();
+  const start = await h.post('/api/import', { path: join(dir, 'later.zip'), profile: 'me' });
+  assert.deepEqual([start.status, start.json.code, start.json.error],
+    [409, 'busy', 'Files from the drop folder are being imported. Wait until that is finished, then try again.']);
+  await h.post('/api/lock');
+  assert.doesNotMatch(JSON.stringify((await h.post('/api/unlock', { passphrase: DEMO_PASSPHRASE })).json), /drop folder/u);
+});
+
 it('another vault does not take the files, and knows nothing of them', async t => {
   const h = await open(t, { saved: true, held: true });
   await put(h.folder, 'a.zip', [record('a', 'Lantern')]);

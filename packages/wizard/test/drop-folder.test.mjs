@@ -1,7 +1,8 @@
 // A-81: which file of the drop folder comes next, and what happens to it afterwards. No server and no vault: the clock and
 // the import are stand-ins, the files are real. All data is made up.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { it } from 'node:test';
@@ -50,6 +51,12 @@ function folder(t, answers = {}, host = {}) {
 }
 const held = h => h.state().heldFiles.map(({ name, reason }) => [name, reason.split(' ').slice(0, 5).join(' ')]);
 const SET = 'Part of a larger export.';
+/** A file that nobody may read, or may read again. */
+function readable(path, yes) {
+  if (process.platform !== 'win32') return chmodSync(path, yes ? 0o600 : 0);
+  const run = spawnSync('icacls', [path, ...(yes ? ['/remove:d', '*S-1-1-0'] : ['/deny', '*S-1-1-0:(RD)'])], { windowsHide: true });
+  assert.equal(run.status, 0);
+}
 
 it('the switch: off when its file is missing or damaged; on makes the folder; off deletes nothing', async t => {
   const h = folder(t);
@@ -139,6 +146,75 @@ it('another part that arrives during the import does not make the first one a ba
   assert.deepEqual([h.files(), h.state().held, h.state().paused], [['set-1.zip', 'set-3.zip'], 2, null]);
 });
 
+it('a late part of a Takeout export says that part 1 is imported already; a part 1 alone is a file of its own', async t => {
+  const h = folder(t);
+  for (let i = 0; i < 2; i++) { // the second time it becomes `takeout-x-001 (2).zip`
+    h.put('takeout-x-001.zip');
+    await h.settle();
+  }
+  assert.deepEqual(h.asked, ['takeout-x-001.zip', 'takeout-x-001.zip']);
+  rmSync(h.path('Imported/takeout-x-001.zip'));
+  h.put('takeout-x-002.zip');
+  h.put('takeout-y-002.zip');
+  await h.settle();
+  assert.deepEqual(Object.fromEntries(h.state().heldFiles.map(({ name, reason }) => [name, reason])), {
+    'takeout-x-002.zip': 'Part 1 of this export was imported already, and is in Imported. To import the rest, put all parts in one folder and use the form on this page.',
+    'takeout-y-002.zip': 'Part of a larger export. Use the form on this page for it.',
+  });
+});
+
+it('a file that changed, went away or became a part while its import failed: no pause, no count, and the next one follows', async t => {
+  const h = folder(t, {
+    'a.zip': () => { if (h.asked.filter(name => name === 'a.zip').length > 4) return read(); h.put('a.zip', 3 * HOUR - h.asked.length, 'newer'); return fails('ARCHIVE_CHANGED'); },
+    'b.zip': () => { rmSync(h.path('b.zip')); return fails('IO'); },
+    'takeout-c-001.zip': () => { h.put('takeout-c-002.zip'); return fails('ARCHIVE_CHANGED'); },
+  });
+  h.put('a.zip', 3 * HOUR);
+  for (let i = 0; i < 5; i++) { // more often than three times
+    await h.settle();
+    assert.equal(h.state().paused, null);
+  }
+  h.put('b.zip', 2 * HOUR);
+  h.put('takeout-c-001.zip', 1.5 * HOUR);
+  h.put('d.zip');
+  await h.settle();
+  assert.deepEqual([h.asked.slice(-3), h.files('Imported'), h.files(), h.state().paused],
+    [['b.zip', 'takeout-c-001.zip', 'd.zip'], ['a.zip', 'd.zip'], ['takeout-c-001.zip', 'takeout-c-002.zip'], null]);
+  assert.equal(h.state().results.some(({ result }) => result === 'failed'), false);
+});
+
+it('a file that cannot be opened starts no import; after 2 minutes the newer ones go on, and it is tried again', async t => {
+  const h = folder(t);
+  h.put('a.zip', 2 * HOUR);
+  h.put('b.zip');
+  readable(h.path('a.zip'), false);
+  await h.settle();
+  await h.look(119_000);
+  assert.deepEqual([h.asked, h.state().waiting, h.state().held, h.state().paused], [[], 2, 0, null]);
+  await h.look(1000);
+  assert.deepEqual([h.asked, h.files()], [['b.zip'], ['a.zip']]);
+  assert.deepEqual(h.state().heldFiles, [{ name: 'a.zip', reason: 'Another program is using this file, or BackThought may not read it.' }]);
+  readable(h.path('a.zip'), true);
+  await h.look();
+  assert.deepEqual([h.asked, h.state().held], [['b.zip', 'a.zip'], 0]);
+});
+
+it('a file that the person took away during its import is imported, without a word about a next time', async t => {
+  const h = folder(t, { 'a.zip': () => { rmSync(h.path('a.zip')); return read(); } });
+  h.put('a.zip');
+  await h.settle();
+  const [last] = h.state().results;
+  assert.deepEqual([last.result, last.note, h.files('Imported'), h.state().paused], ['imported', undefined, [], null]);
+});
+
+it('a file that is replaced right before its move is not moved', async t => {
+  const h = folder(t, { 'a.zip': CRASH }, { lowDisk: () => { if (h.asked.length === 3) h.put('a.zip', 1, 'another file'); return false; } });
+  h.put('a.zip');
+  await h.settle();
+  for (let i = 0; i < 2; i++) { h.drop.resume(); await h.look(); }
+  assert.deepEqual([h.asked.length, h.files(), h.files('Not imported'), h.state().results.length, h.state().held], [3, ['a.zip'], [], 2, 0]);
+});
+
 it('a linked drop folder, or one that is a file, is refused; a missing one is not made again', async t => {
   const h = folder(t);
   const away = join(h.dir, 'away');
@@ -212,12 +288,16 @@ it('a file that is replaced during its import stays and is imported again, also 
   assert.match(h.state().results.at(-1).note, /changed meanwhile/u);
 });
 
-it('what was read goes to Imported, also when everything was there already or could not be read', async t => {
-  const h = folder(t, { 'a.zip': read(0, { itemsAlreadyPresent: 2 }), 'b.zip': read(0, { itemsSkipped: 3 }), 'c.zip': read(0, { itemsRefusedRedacted: 4 }) });
-  for (const name of ['a.zip', 'b.zip', 'c.zip']) h.put(name);
+it('what was read goes to Imported, also when everything was there already or was erased before; with no readable record it does not', async t => {
+  const h = folder(t, { 'a.zip': read(0, { itemsAlreadyPresent: 2 }), 'b.zip': read(0, { itemsSkipped: 3, itemsAlreadyPresent: 1 }), 'c.zip': read(0, { itemsRefusedRedacted: 4 }),
+    'd.zip': read(0, { itemsSkipped: 3 }) });
+  for (const name of ['a.zip', 'b.zip', 'c.zip', 'd.zip']) h.put(name);
   await h.settle();
   assert.deepEqual(h.files('Imported'), ['a.zip', 'b.zip', 'c.zip']);
-  assert.deepEqual(h.state().results.map(({ added, present, skipped, erased }) => [added, present, skipped, erased]), [[0, 0, 0, 4], [0, 0, 3, 0], [0, 2, 0, 0]]);
+  assert.deepEqual(h.files('Not imported'), ['d.zip']);
+  const [last, ...moved] = h.state().results;
+  assert.deepEqual([last.result, last.reason], ['refused', 'No record in this file could be read.']);
+  assert.deepEqual(moved.map(({ added, present, skipped, erased }) => [added, present, skipped, erased]), [[0, 0, 0, 4], [0, 1, 3, 0], [0, 2, 0, 0]]);
 });
 
 it('an unknown file goes to Not imported with its text', async t => {
@@ -267,7 +347,12 @@ it('a zip that looks cut off waits until it is 2 minutes old, without a new try 
 });
 
 it('a failure of the computer or the vault leaves the file, stops the queue and never counts against the file', async t => {
-  for (const code of ['BUSY', 'IO', 'ARCHIVE_CHANGED', 'AUTH', 'CHAIN']) {
+  const codes = ['BUSY', 'IO', 'TIMEOUT', 'INTERRUPTED', 'USAGE', 'NO_VAULT', 'LINKED_FOLDER', 'INVALID_HOME_POINTER', 'ARCHIVE_CHANGED', 'PRE_PROFILE_VAULT',
+    'REKEY_IN_PROGRESS', 'VAULT_DAMAGED', 'INDEX_DAMAGED', 'AUTH', 'MAC', 'KEY', 'KDF', 'VERSION', 'INVENTORY', 'CHAIN', 'SIGNATURE', 'HEAD', 'ANCHOR',
+    'FILE', 'FILE_SIZE', 'FILE_HASH', 'SEQUENCE', 'LENGTH', 'SCHEMA', 'CANONICAL', 'ADDON', 'FORMAT', 'CONFIG', 'EXTENSION', 'PLAIN_POLICY', 'PROJECTION',
+    'KEYRING_OLDER'];
+  assert.deepEqual([...MACHINE_CODES].sort(), [...codes].sort());
+  for (const code of codes) {
     const h = folder(t, { 'a.zip': fails(code) });
     h.put('a.zip', 2 * HOUR);
     h.put('b.zip');

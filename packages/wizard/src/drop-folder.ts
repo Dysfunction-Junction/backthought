@@ -5,7 +5,7 @@
  * server's part. Nothing here deletes a file or writes over one. File names are hostile: `state()` gives them cleaned.
  */
 import {
-  closeSync, existsSync, lstatSync, mkdirSync, opendirSync, openSync, renameSync, statfsSync, unlinkSync,
+  closeSync, existsSync, lstatSync, mkdirSync, opendirSync, openSync, readdirSync, renameSync, statfsSync, unlinkSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -19,7 +19,7 @@ const MAX_ENTRIES = 1000;
 const MAX_RESULTS = 20;
 const MAX_SHOWN_NAME = 80;
 const MAX_TRIES = 3;
-/** A zip without its end can still be on its way. */
+/** A zip without its end can still be on its way. Also how long a file that cannot be opened stops the newer ones. */
 const YOUNG_MS = 2 * 60_000;
 /** Less free space than this can itself be the reason of a failure. */
 const LOW_DISK_BYTES = 256 * 1024 * 1024;
@@ -38,17 +38,22 @@ const UNFINISHED_CODES: ReadonlySet<string> = new Set(['INVALID_FORMAT', 'TRUNCA
  */
 export const MACHINE_CODES: ReadonlySet<string> = new Set([
   'BUSY', 'IO', 'TIMEOUT', 'INTERRUPTED', 'USAGE', 'NO_VAULT', 'LINKED_FOLDER', 'INVALID_HOME_POINTER', 'ARCHIVE_CHANGED', 'PRE_PROFILE_VAULT',
-  'REKEY_IN_PROGRESS', 'VAULT_DAMAGED',
+  'REKEY_IN_PROGRESS', 'VAULT_DAMAGED', 'INDEX_DAMAGED',
   'AUTH', 'MAC', 'KEY', 'KDF', 'VERSION', 'INVENTORY', 'CHAIN', 'SIGNATURE', 'HEAD', 'ANCHOR', 'FILE', 'FILE_SIZE', 'FILE_HASH',
   'SEQUENCE', 'LENGTH', 'SCHEMA', 'CANONICAL',
   'ADDON', 'FORMAT', 'CONFIG', 'EXTENSION', 'PLAIN_POLICY', 'PROJECTION', 'KEYRING_OLDER',
 ]);
 
 const PART_OF_SET = 'Part of a larger export. Use the form on this page for it.';
+const PART_ONE_DONE = 'Part 1 of this export was imported already, and is in Imported. To import the rest, put all parts in one folder '
+  + 'and use the form on this page.';
+const IN_USE = 'Another program is using this file, or BackThought may not read it.';
 const NOT_REAL_FILE = 'This is a link, not a real file. BackThought leaves it alone.';
 const BAD_NAME = 'BackThought cannot use this file name. Give the file another name.';
 const NOT_KNOWN = 'BackThought does not know this file. If it is a ChatGPT or Claude export, or notes, use the form on this page.';
+const NOT_READABLE = 'No record in this file could be read.';
 const NO_RESULT = 'The import ended without a result.';
+const CHANGED = 'The file changed meanwhile. BackThought imports it again.';
 const NOT_MOVED = 'BackThought could not move this file to its subfolder, so it stays here and is not imported again now. '
   + 'Another program may be using it.';
 export const DROP_STOPPED = 'You stopped the import.';
@@ -74,6 +79,8 @@ interface DroppedFile {
   tries: number;
   /** It looked cut off while it was young. */
   unfinished: boolean;
+  /** Since when it cannot be opened for reading. */
+  blockedSince?: number;
   /** It is done with, but it could not be moved. */
   stuck: boolean;
 }
@@ -132,9 +139,10 @@ function folderProblem(path: string): string | undefined {
 /**
  * Move `from` into the folder `target` under its own name, or `name (2).zip` and so on. Node's rename replaces a file, so the
  * new name is first taken with an empty file, which the system refuses (`wx`) when the name exists. The rename then replaces
- * that empty file only. A hard link would do the same, but not on exFAT. Throws when it does not work.
+ * that empty file only. A hard link would do the same, but not on exFAT. Throws when it does not work. False: the file is
+ * another one than `same` accepts, and nothing was moved.
  */
-function moveInto(from: string, target: string, name: string): void {
+function moveInto(from: string, target: string, name: string, same: () => boolean): boolean {
   if (!existsSync(target)) mkdirSync(target, { mode: 0o700 });
   const found = inspectNoSymlinkPath(target, process.platform);
   if (!found.ok || !found.st.isDirectory()) throw new Error('not a real folder');
@@ -147,13 +155,16 @@ function moveInto(from: string, target: string, name: string): void {
       if ((error as { code?: unknown }).code === 'EEXIST' || existsSync(to)) continue;
       throw error;
     }
+    let moved = false;
     try {
-      renameSync(from, to);
-    } catch (error) {
-      if (lstatSync(to).size === 0) unlinkSync(to); // our own empty file
-      throw error;
+      if (same()) {
+        renameSync(from, to);
+        moved = true;
+      }
+    } finally {
+      if (!moved && lstatSync(to).size === 0) unlinkSync(to); // our own empty file
     }
-    return;
+    return moved;
   }
 }
 
@@ -349,20 +360,56 @@ export class DropFolder {
       else if (stuck) this.#held.set(name, NOT_MOVED);
     }
 
-    const queue = [...this.#files.values()].filter(file => !this.#held.has(file.name))
+    let queue = [...this.#files.values()].filter(file => !this.#held.has(file.name))
       .sort((a, b) => (a.stamp.mtimeNs < b.stamp.mtimeNs ? -1 : a.stamp.mtimeNs > b.stamp.mtimeNs ? 1 : a.name < b.name ? -1 : 1));
     const ready = (file: DroppedFile) => now - file.since >= (this.#host.settleMs ?? DROP_SETTLE_MS) && !(file.unfinished && this.#isYoung(file));
+    let next: DroppedFile | undefined;
+    for (const file of queue) {
+      if (!ready(file)) break;
+      if (this.#canOpen(file.name)) {
+        delete file.blockedSince;
+        next = file;
+        break;
+      }
+      file.blockedSince = Math.min(file.blockedSince ?? now, now);
+      if (now - file.blockedSince < YOUNG_MS) break;
+      this.#held.set(file.name, IN_USE);
+    }
+    queue = queue.filter(file => !this.#held.has(file.name));
     this.#queue = queue.map(file => file.name);
-    return queue[0] !== undefined && ready(queue[0]) ? queue[0] : undefined;
+    return next;
+  }
+
+  /** Without this, a file that another program holds would end every import with an error of the computer. */
+  #canOpen(name: string): boolean {
+    try {
+      closeSync(openSync(join(this.path, name), 'r'));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The names of the exports whose part 1 is in `Imported`, also as `name (2).zip`. */
+  #importedSets(): ReadonlySet<string> {
+    const folder = join(this.path, 'Imported');
+    try {
+      if (!inspectNoSymlinkPath(folder, process.platform).ok) return new Set();
+      return new Set(readdirSync(folder).map(name => partOf(name.replace(/ \(\d+\)(?=\.zip$)/iu, '')))
+        .filter(part => part?.ordinal === 1).map(part => part!.prefix));
+    } catch {
+      return new Set();
+    }
   }
 
   /** The command itself reads all parts of an export when it gets part 1, so none of them is a file of its own. */
   #holdParts(): void {
     const sets = new Map<string, { names: string[]; first: boolean }>();
+    let imported: ReadonlySet<string> | undefined;
     for (const name of this.#files.keys()) {
       const part = partOf(name);
       if (part === undefined) continue;
-      if (part.isTakeoutPart && part.ordinal > 1) this.#held.set(name, PART_OF_SET);
+      if (part.isTakeoutPart && part.ordinal > 1) this.#held.set(name, (imported ??= this.#importedSets()).has(part.prefix) ? PART_ONE_DONE : PART_OF_SET);
       const set = sets.get(part.prefix) ?? { names: [], first: false };
       set.names.push(name);
       if (part.ordinal === 1) set.first = true;
@@ -380,53 +427,55 @@ export class DropFolder {
     this.#results = [{ name: shownName(name), at: new Date(this.#now()).toISOString(), result, ...more }, ...this.#results].slice(0, MAX_RESULTS);
   }
 
+  /** A note when the file could not be moved, and `CHANGED` when it is not the imported one any more. */
   #move(file: DroppedFile, folder: 'Imported' | 'Not imported'): string | undefined {
     try {
       if (folderProblem(this.path) !== undefined) throw new Error('not the same folder');
-      moveInto(join(this.path, file.name), join(this.path, folder), file.name);
-      return undefined;
+      const moved = moveInto(join(this.path, file.name), join(this.path, folder), file.name, () => this.#isSame(file));
+      return moved ? undefined : CHANGED;
     } catch {
+      if (!this.#isSame(file)) return CHANGED;
       file.stuck = true;
       return NOT_MOVED;
     }
   }
 
+  #isSame(file: DroppedFile): boolean {
+    const stamp = this.#stamp(file.name);
+    return stamp !== undefined && sameStamp(stamp, file.stamp);
+  }
+
   #refuse(file: DroppedFile, reason: string): void {
-    const problem = this.#move(file, 'Not imported');
-    this.#report(file.name, 'refused', { reason, ...(problem === undefined ? {} : { note: problem }) });
+    const note = this.#move(file, 'Not imported');
+    if (note !== CHANGED) this.#report(file.name, 'refused', { reason, ...(note === undefined ? {} : { note }) });
   }
 
   #finish(started: DroppedFile, result: ChildResult): void {
     const { name } = started;
     if (result.killed && result.code !== 0) return this.pause(DROP_STOPPED);
-    const stamp = this.#stamp(name);
-    const unchanged = stamp !== undefined && sameStamp(stamp, started.stamp);
     const numbers = result.code === 0 ? numbersOf(result.json) : undefined;
     if (numbers !== undefined) {
-      const nothing = Object.values(numbers).every(value => value === 0);
-      if (!unchanged) {
-        this.#report(name, 'imported', { ...numbers, ...(stamp === undefined ? {} : { note: 'The file changed meanwhile. BackThought imports it again.' }) });
-      } else if (nothing) this.#refuse(started, NOT_KNOWN);
-      else {
-        const note = this.#move(started, 'Imported');
-        this.#report(name, 'imported', { ...numbers, ...(note === undefined ? {} : { note }) });
-      }
-      return;
+      const { added, present, skipped, erased } = numbers;
+      if (added + present + erased === 0) return this.#refuse(started, skipped > 0 ? NOT_READABLE : NOT_KNOWN);
+      const moved = this.#move(started, 'Imported');
+      const note = moved === CHANGED && this.#stamp(name) === undefined ? undefined : moved; // it is gone: nothing to import again
+      return this.#report(name, 'imported', { ...numbers, ...(note === undefined ? {} : { note }) });
     }
 
     const code = result.code === 0 ? undefined : errorCode(result.errorLine);
     const message = code === undefined ? NO_RESULT : clean(result.errorLine);
+    if (code !== 'AUTH') {
+      // The failure is about a file that is not there any more, or that is now a part of a larger export.
+      if (!this.#isSame(started)) return;
+      this.#look();
+      if (this.#held.has(name)) return;
+    }
     if (code !== undefined && BAD_FILE_CODES.has(code)) {
-      if (!unchanged) return;
-      if (UNFINISHED_CODES.has(code) && this.#isYoung(started)) {
-        started.unfinished = true;
-        return;
-      }
-      this.#look(); // another part of the same export can have arrived meanwhile
-      if (!this.#held.has(name)) this.#refuse(started, message);
+      if (UNFINISHED_CODES.has(code) && this.#isYoung(started)) started.unfinished = true;
+      else this.#refuse(started, message);
       return;
     }
-    const counts = unchanged && (code === undefined || !MACHINE_CODES.has(code)) && !this.#lowDisk(started.stamp.size);
+    const counts = (code === undefined || !MACHINE_CODES.has(code)) && !this.#lowDisk(started.stamp.size);
     if (counts && ++started.tries >= MAX_TRIES) return this.#refuse(started, message);
     this.#report(name, 'failed', { reason: message });
     this.pause(message);

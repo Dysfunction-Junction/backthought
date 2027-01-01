@@ -133,6 +133,8 @@ the same time as UTC, so they can be off by some hours, and near midnight by one
   keeps both. Turn the folder on only if you trust the programs on your computer.
 - **The path of a file is visible to other programs of yours while it is imported**, because it is an argument of the
   process. Your passphrase is not.
+- **The first part of a larger export is imported when it is alone in the drop folder.** An export with only one part has the
+  same name, so BackThought cannot know that more parts will come. Save an export with more parts in a folder of its own.
 - **A file time decides the order in the drop folder.** A program that copies an older file and gives it a new time puts older
   texts in front.
 

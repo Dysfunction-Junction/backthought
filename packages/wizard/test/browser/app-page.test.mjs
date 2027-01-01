@@ -955,6 +955,8 @@ test('a search and a timeline that an automatic import refused come by themselve
   assert.equal(await page.js("document.getElementById('import-start').disabled"), true);
   await page.click('#drop-stop');
   await page.until("/^Paused\\. You stopped the import\\./u.test(document.getElementById('drop-state').textContent)", 'the pause');
+  await page.until("document.getElementById('drop-stop').hidden", 'the end of the stop');
+  assert.equal(await page.js('document.activeElement.id'), 'drop-look', 'the focus does not get lost with the button');
   assert.ok(existsSync(join(folder, 'lantern.zip')));
   await page.click('#drop-look');
   await page.until("/^Importing/u.test(document.getElementById('drop-state').textContent)", 'the import again');
@@ -1001,4 +1003,56 @@ test('a refused next page of the timeline comes by itself and leaves the focus a
   assert.equal(now[0], before[0]);
   assert.ok(Math.abs(now[1] - before[1]) <= 2, `${before} ${now}`);
   assertQuiet(page);
+});
+
+test('the drop folder cannot be turned on: the alert is not said again when its text is the same', async t => {
+  const { page, server } = await unlocked(t, { dropTimes });
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  writeFileSync((await page.js("fetch('/api/drop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pageId: '0'.repeat(32) }) }).then(answer => answer.json())")).path, 'made up');
+  await page.click('#drop-switch');
+  await page.until("/There is a file where the drop folder should be/u.test(document.getElementById('drop-error').textContent)", 'the alert');
+  await page.js("window.said = 0; new MutationObserver(() => { window.said++; }).observe(document.getElementById('drop-error'), { childList: true, characterData: true, subtree: true })");
+  await page.hold('/api/drop/set', 'again');
+  await page.click('#drop-switch');
+  await page.release('again');
+  await sleep(300);
+  assert.equal(await page.js('window.said'), 0);
+  assert.equal(server.passphrase.has(), true);
+});
+
+test('setup, step 6: an import from the drop folder is not shown as its own, and a refused start says why', async t => {
+  const { page, release, server } = await unlocked(t, { hold: true, dropTimes, closeGraceMs: DEFAULT_CLOSE_GRACE_MS });
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  await page.click('#drop-switch');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn off'", 'on');
+  const folder = await page.text('#drop-path');
+  await page.js("location.assign('/setup')");
+  await page.until("document.querySelectorAll('#import-source option').length > 1", 'the sources');
+  await page.js("document.getElementById('unlock-pass').focus()");
+  await page.type(DEMO_PASSPHRASE);
+  await page.enter();
+  await page.until("document.getElementById('unlock-banner').hidden", 'unlocked');
+  await page.click('[data-step="6"]');
+  await until(() => server.children.running === 0, 'the list of people');
+  await note(folder, 'lantern.zip', 'paper lantern');
+  await until(() => server.children.hasProtectedRunning, 'the import');
+  await page.js('pollImportStatus()');
+  assert.deepEqual([await page.text('#step6-status'), await page.shows('#import-cancel')], ['', false]);
+  await page.js("document.getElementById('import-path').focus()");
+  await page.type(join(dir, 'later.zip'));
+  await page.source('google-takeout');
+  await page.click('#import-start');
+  await page.until("/^Files from the drop folder are being imported/u.test(document.getElementById('step6-status').textContent)", 'the reason');
+  release();
+  await until(() => existsSync(join(folder, 'Imported', 'lantern.zip')), 'the end');
+  await page.click('#import-start');
+  await page.until("/^Import finished/u.test(document.getElementById('step6-status').textContent)", 'its own import');
+  const own = await page.text('#import-summary');
+  assert.match(own, /Items added\s+2\s/u);
+  await note(folder, 'later.zip', 'paper lantern again');
+  await until(() => existsSync(join(folder, 'Imported', 'later.zip')), 'the next one');
+  await page.js('pollImportStatus()');
+  assert.equal(await page.text('#import-summary'), own);
 });

@@ -936,14 +936,17 @@ async function pollImportStatus() {
       return;
     }
     const data = await res.json();
-    const job = data.job;
+    // An import from the drop folder is not one of this page: it shows its own last one.
+    const fromDrop = data.job?.dropFolder === true;
+    const job = fromDrop ? data.earlierJob : data.job;
+    const ended = importPollTimer !== null;
+    currentImportJobId = job?.jobId ?? null;
     if (!job) {
       stopImportPolling();
       if (cancelBtn) cancelBtn.hidden = true;
       if (startBtn) startBtn.disabled = stopped;
       return;
     }
-    currentImportJobId = job.jobId;
     if (job.state === 'running' || job.state === 'cancelling' || job.state === 'finalizing') {
       if (startBtn) startBtn.disabled = true;
       if (cancelBtn) {
@@ -967,7 +970,7 @@ async function pollImportStatus() {
       if (status) status.textContent = `Import finished in ${formatElapsed(job.elapsedMs)}.`;
       renderImportSummary(job.summary);
       renderStaleCopy(job.staleCopyWarning, job.vaultStatus);
-      void refreshState();
+      if (!fromDrop || ended) void refreshState(); // its answer asks again while an import runs
     } else if (job.state === 'cancelled') {
       if (status) status.textContent = 'Import was cancelled. Your vault stays openable and you can run the import again safely.';
     } else if (job.state === 'failed') {

@@ -656,6 +656,7 @@ function showImport(job) {
 // ---------------------------------------------------------------------------------------------------------------------
 
 const dropBusy = () => drop?.current != null;
+const setText = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
 const files = (count, one, many) => (count === 0 ? [] : [count === 1 ? `1 ${one}` : `${count.toLocaleString()} ${many}`]);
 
 /** Ask for the state, or do a step of the person, whose answer holds the state too. Only the answer to the last question counts. */
@@ -667,7 +668,7 @@ async function askDrop(step = session.drop) {
   $('drop-switch').disabled = false;
   if (result.ok) showDrop(result, step !== session.drop);
   else if (result.error) {
-    $('drop-error').textContent = plainError(result.error, 'Try again.');
+    setText('drop-error', plainError(result.error, 'Try again.'));
     $('drop-cloud').hidden = !result.needsCloudAck;
   }
   dropTimer = setTimeout(() => { void askDrop(); }, DROP_POLL_MS);
@@ -699,20 +700,21 @@ function showDrop(state, step) {
   drop = state;
   // Without a change nothing is drawn again, so a selection in the path stays.
   if (isNew) {
+    const focused = document.activeElement;
     $('drop-on').hidden = $('drop-look').hidden = !state.on;
     $('drop-stop').hidden = !state.on || state.jobId === null;
-    $('drop-switch').textContent = state.on ? 'Turn off' : 'Turn on';
-    if ($('drop-path').textContent !== state.path) $('drop-path').textContent = state.path;
-    const line = state.problem === null ? dropLine(state) : '';
-    if ($('drop-state').textContent !== line) $('drop-state').textContent = line;
+    // The pressed button went away: the focus stays in the card.
+    if (focused?.hidden && $('drop').contains(focused)) $(state.on ? 'drop-look' : 'drop-switch').focus({ preventScroll: true });
+    setText('drop-switch', state.on ? 'Turn off' : 'Turn on');
+    setText('drop-path', state.path);
+    setText('drop-state', state.problem === null ? dropLine(state) : '');
     $('drop-files').replaceChildren(...state.heldFiles.map(({ name, reason }) => dropFile(name, reason)),
       ...state.results.map(result => dropFile(result.name, dropResult(result))));
   }
   if (isNew || step) {
     $('drop-cloud').hidden = true;
     $('drop-cloud-ok').checked = false;
-    const error = state.on ? [state.problem, state.cloudWarning].filter(Boolean).join(' ') : '';
-    if ($('drop-error').textContent !== error) $('drop-error').textContent = error;
+    setText('drop-error', state.on ? [state.problem, state.cloudWarning].filter(Boolean).join(' ') : '');
   }
   if (importTimer === undefined && !starting) $('import-start').disabled = dropBusy();
   if (dropBusy()) return;

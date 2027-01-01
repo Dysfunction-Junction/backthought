@@ -592,6 +592,10 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     return activeHome;
   };
 
+  /** An automatic import is no step of the person, so a refusal names it. Not while locked. */
+  const busyText = (text: string): string => (isImportActive() && activeImport!.dropFolder && passphrase.has()
+    ? 'Files from the drop folder are being imported. Wait until that is finished, then try again.' : text);
+
   const requirePassphrase = (response: ServerResponse): Buffer | undefined => {
     const copy = passphrase.copy();
     if (copy === undefined) {
@@ -731,7 +735,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   const stepTwoSave = (payload: Record<string, unknown>, response: ServerResponse) => {
     passphrase.touch();
     if (keyedRunning || verifyRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running vault operation to finish before changing location.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running vault operation to finish before changing location.') });
       return;
     }
     const rawPath = explicitVault !== undefined ? explicitVault : (typeof payload.path === 'string' ? payload.path : '');
@@ -844,7 +848,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault step is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault step is already running.') });
       return;
     }
     const pass = payload.passphrase;
@@ -930,7 +934,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (verifyRunning || keyedRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'A recovery key check is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('A recovery key check is already running.') });
       return;
     }
     const key = payload.recoveryKey;
@@ -979,7 +983,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'A vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('A vault operation is already running.') });
       return;
     }
     const currentPass = payload.currentPassphrase;
@@ -1077,7 +1081,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const pass = payload.passphrase;
@@ -1211,7 +1215,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     const current = activeHome;
     if (current === undefined) return refuse('Finish the setup of your first vault.');
     if (keyedRunning || verifyRunning || checkRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'BackThought is still working, for example on an import. Wait for it to finish, then try again.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('BackThought is still working, for example on an import. Wait for it to finish, then try again.') });
       return;
     }
     let home = earlierHome;
@@ -1323,7 +1327,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const rawTarget = typeof payload.target === 'string' ? payload.target : '';
@@ -1440,7 +1444,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running vault operation to finish before updating the schedule.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running vault operation to finish before updating the schedule.') });
       return;
     }
     const rawCadence = typeof payload.cadence === 'string' ? payload.cadence : '';
@@ -1467,7 +1471,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running vault operation to finish before skipping Step 4.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running vault operation to finish before skipping Step 4.') });
       return;
     }
     const derived = deriveWizardState(home);
@@ -1484,7 +1488,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const passA = requirePassphrase(response);
@@ -1522,7 +1526,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const kind = typeof payload.profile === 'string' ? payload.profile : '';
@@ -1566,7 +1570,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const kind = typeof payload.profile === 'string' ? payload.profile : '';
@@ -1625,7 +1629,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const passA = requirePassphrase(response);
@@ -1762,7 +1766,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'An import or another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('An import or another vault operation is already running.') });
       return;
     }
     const rawPath = typeof payload.path === 'string' ? payload.path : '';
@@ -1831,7 +1835,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running import to finish or cancel it first.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running import to finish or cancel it first.') });
       return;
     }
     const derived = deriveWizardState(home);
