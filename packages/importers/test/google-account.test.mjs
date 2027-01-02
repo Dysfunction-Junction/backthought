@@ -108,7 +108,7 @@ test('bad lines are counted, never quoted, and the good ones go on', async t => 
     [`${BASE}/contacts.jsonl`]: [{ resourceName: 'people/../zzsecret' }, { resourceName: 7 }, { names: [] }].map(one => JSON.stringify(one)).join('\n'),
     [`${BASE}/mail.jsonl`]: 'zzsecret\n{"labels":[]}',
   });
-  assert.deepEqual(items.map(item => item.path), [`${CALENDAR}/ok`]);
+  assert.deepEqual(items.map(item => item.path), [`${ACCOUNT}/${CALENDAR}/ok`]);
   assert.equal(errors.length, bad.length + 3 + 2);
   assert.ok(errors.every(error => !JSON.stringify(error).includes('zzsecret')));
   const long = await read(t, { [`${BASE}/calendar.jsonl`]: `${JSON.stringify({ calendar: CALENDAR, event: event('big', { description: 'x'.repeat(5000) }) })}\n${good}` }, { maxItemBytes: 2000 });
@@ -118,5 +118,5 @@ test('bad lines are counted, never quoted, and the good ones go on', async t => 
 test('an id of an unknown form keeps its item and never becomes a path', async t => {
   const line = JSON.stringify({ calendar: CALENDAR, event: event('../../x y') });
   const { items } = await read(t, { [`${BASE}/calendar.jsonl`]: line });
-  assert.match(items[0].path, new RegExp(`^${CALENDAR}/id-[0-9a-f]{32}$`, 'u'));
+  assert.match(items[0].path, new RegExp(`^${ACCOUNT}/${CALENDAR}/id-[0-9a-f]{32}$`, 'u'));
 });

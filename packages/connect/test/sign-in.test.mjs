@@ -119,7 +119,7 @@ test('the listener is on 127.0.0.1 only', async t => {
   });
   const result = await signIn(google, async open => {
     const { port } = new URL(new URL(open).searchParams.get('redirect_uri'));
-    const others = ['127.0.0.2', '::1', ...Object.values(networkInterfaces()).flat().filter(one => !one.internal && one.family === 'IPv4').map(one => one.address)];
+    const others = ['127.0.0.2', '::1', ...Object.values(networkInterfaces()).flat().filter(({ internal, family }) => !internal && family === 'IPv4').map(one => one.address)];
     const reached = [await reach('127.0.0.1', port)];
     for (const host of others) reached.push(await reach(host, port));
     await google.approve(open);

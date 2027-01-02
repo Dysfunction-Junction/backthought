@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { ConnectError } from '../dist/errors.js';
 import { fetchAccount, nextName } from '../dist/fetch.js';
 import { NetworkWall } from '../dist/network.js';
 import { Session } from '../dist/session.js';
@@ -99,6 +100,8 @@ test('markers that are too old: calendar, contacts and mail are read again, and 
   const { file, sources } = ok(await me.fetchOnce());
   assert.deepEqual(mailsOf(await unzip(join(me.folder, file))), ['arrived-with-an-old-date', 'new', 'rescued']);
   assert.equal(google.log.slice(before).filter(call => /messages\/a\d$/u.test(call.path)).length, 0, 'what the vault has is listed and not downloaded');
+  const asked = google.log.slice(before).map(call => /after:\d+/u.exec(call.query.get('q'))?.[0]).find(Boolean);
+  assert.equal(asked, `after:${Math.floor(google.mails.get('a1').ms / 1000) - 2 * 86_400}`, 'the quick part starts two days before the newest mail');
   assert.ok(sources.mail.counts.known >= 3);
   assert.deepEqual([sources.calendar.counts.readAgain, sources.calendar.counts.written, sources.contacts.counts.readAgain, sources.contacts.counts.written, sources.mail.counts.readAgain], [2, 4, 1, 3, 1]);
   me.save({ done: { sources } });
@@ -485,6 +488,12 @@ test('a file that cannot be written stops the whole run, and a finished file is 
   t.after(() => network.close());
   const session = new Session(network, google.client, me.id, 'plumword-refresh-0', () => {});
   await assert.rejects(fetchAccount(session, { account: me.id, folder: join(me.folder, 'gone'), positions: {} }), error => error.code === 'FILE');
+
+  // A disk that is full for one moment: no answer with positions may come, because a part of the file is missing.
+  const begin = t.mock.method(ZipWriter.prototype, 'begin', () => { throw new ConnectError('FILE'); }, { times: 1 });
+  await assert.rejects(fetchAccount(session, { account: me.id, folder: me.folder, positions: {} }), error => error.code === 'FILE');
+  assert.equal(begin.mock.callCount(), 1, 'no other source is read after it');
+  assert.deepEqual(me.files(), []);
 
   writeFileSync(join(me.folder, 'same.zip'), 'finished');
   const zip = new ZipWriter(me.folder, 'same');
