@@ -1,9 +1,10 @@
 /**
- * Pre-init settings (`settings.json`) and non-secret wizard UI progress (`wizard-state.json`) (A-62, rulings W6 & B5).
+ * Pre-init settings (`settings.json`), non-secret wizard UI progress (`wizard-state.json`) (A-62, rulings W6 & B5), and the
+ * switch of the drop folder (`drop-folder.json`, A-81).
  *
- * - Both live at the root of the chosen Foundry home, have exact keys, <= 4 KiB, regular non-symlink files, written
+ * - All live at the root of the chosen Foundry home, have exact keys, <= 4 KiB, regular non-symlink files, written
  *   atomically via `.wizard-<16hex>.tmp` (`wx`, 0600, fsync, rename).
- * - Neither holds any secret, path or vault ID.
+ * - None holds any secret, path or vault ID.
  * - `wizard-state.json` is ONLY a UI hint outside A-52; disk always wins (e.g. `vault/VAULT.json` presence).
  * - `cleanWizardTempFiles` removes only regular non-symlink `.wizard-<16hex>.tmp` leftovers at the home root.
  */
@@ -18,6 +19,7 @@ import process from 'node:process';
 
 export const SETTINGS_FILE = 'settings.json';
 export const WIZARD_STATE_FILE = 'wizard-state.json';
+export const DROP_FOLDER_FILE = 'drop-folder.json';
 export const WIZARD_TEMP_PATTERN = /^\.wizard-[0-9a-f]{16}\.tmp$/u;
 const MAX_STATE_BYTES = 4 * 1024;
 const MAX_STEP = 6;
@@ -158,7 +160,7 @@ function syncDirBestEffort(dir: string): void {
   }
 }
 
-function writeAtomicJson(home: string, filename: string, data: FoundrySettings | WizardProgress): void {
+function writeAtomicJson(home: string, filename: string, data: FoundrySettings | WizardProgress | { version: 1; on: boolean }): void {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const target = join(home, filename);
   // Never overwrite a symlink or non-regular file at the target path.
@@ -217,6 +219,17 @@ export function writeWizardProgress(
   };
   writeAtomicJson(home, WIZARD_STATE_FILE, value);
   return value;
+}
+
+/** Is the drop folder of this vault on (A-81)? A missing or damaged file means off. */
+export function readDropFolderOn(home: string): boolean {
+  const raw = readSmallRegular(join(home, DROP_FOLDER_FILE));
+  const obj = raw === 'missing' || raw === 'invalid' ? undefined : parseJsonObject(raw);
+  return obj !== undefined && Object.keys(obj).length === 2 && obj.version === 1 && obj.on === true;
+}
+
+export function writeDropFolderOn(home: string, on: boolean): void {
+  writeAtomicJson(home, DROP_FOLDER_FILE, { version: 1, on });
 }
 
 /** Remove only regular non-symlink `.wizard-<16hex>.tmp` leftovers at the home root (A-62). */

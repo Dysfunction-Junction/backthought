@@ -2217,6 +2217,7 @@ function takeTargetLock(target: string) {
     // node:sqlite reports a read-only medium as ERR_SQLITE_ERROR, not as an errno code.
     if (/readonly|read-only|unable to open/iu.test(message)) throw new SecondCopyError('WRITE_PROTECTED');
     if (/locked|busy/iu.test(message)) throw new SecondCopyError('COPY_BUSY');
+    if (error instanceof Error) Object.assign(error, { lockInCopy: true }); // the vault has a lock with the same name
     throw error;
   }
 }

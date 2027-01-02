@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import {
-  appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
+  appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -304,6 +304,48 @@ test('index update between Run A and Run B fails after Run A stored items: one l
   assert.ok(storedItems(used.home, used.recoveryKey, decodeRecoveryKey) > before, 'Run A stored items before the update failed');
   const retry = await runInline(dir, ['import', bigger.folder, '--vault', used.home, '--passphrase-stdin', '--json'], { stdin: PASSPHRASE });
   assert.equal(retry.code, 0, retry.stderr);
+});
+
+test('a damaged index or lock file is not blamed on the import, and the named repair works', async t => {
+  const dir = scratch(t);
+  const { home } = await initVault(dir);
+  const { folder } = await takeoutFolder(dir);
+  const run = argv => runInline(dir, [...argv, '--vault', home, '--passphrase-stdin'], { stdin: PASSPHRASE + '\n' });
+  assert.equal((await run(['import', folder])).code, 0);
+  const index = join(home, 'index');
+  const damage = path => writeFileSync(path, 'not a database. '.repeat(1024));
+  for (const name of ['generations.sqlite', 'writer-lock.sqlite']) {
+    damage(join(index, name));
+    const failed = await run(['import', folder]);
+    assert.equal(failed.code, 2);
+    assert.match(failed.stderr, /^backthought: the search index is damaged; close BackThought everywhere, rename the folder `index` [^\n]*`backthought index rebuild`[^\n]* \[INDEX_DAMAGED\]\n$/u, name);
+    renameSync(index, join(home, `old-${name}`));
+    assert.equal((await run(['index', 'rebuild'])).code, 0, name);
+    assert.equal((await run(['import', folder])).code, 0, name);
+  }
+  const lock = join(home, 'vault', '.writer.lock.sqlite');
+  damage(lock);
+  const failed = await run(['import', folder]);
+  assert.match(failed.stderr, /the lock file `\.writer\.lock\.sqlite` in the folder `vault` in the BackThought folder is damaged; it holds no data; close BackThought everywhere, then delete only this file, and try again[^\n]* \[FILE\]\n$/u);
+  rmSync(lock);
+  assert.equal((await run(['import', folder])).code, 0);
+
+  const keyLock = join(home, 'vault', 'keyring', 'keyring.json.lock.sqlite');
+  damage(keyLock);
+  const add = ['profile', 'add', 'partner'];
+  assert.match((await run(add)).stderr,
+    /the lock file `keyring\.json\.lock\.sqlite` in the folder `keyring` of the vault is damaged; [^\n]*close BackThought everywhere, then delete only this file, never `keyring\.json`, which holds your keys, and try again[^\n]* \[FILE\]\n$/u);
+  rmSync(keyLock);
+  assert.equal((await run(add)).code, 0);
+
+  const copy = join(dir, 'copy');
+  const init = () => runInline(dir, ['vault', 'copy', 'init', copy, '--label', 'made-up', '--vault', home, '--passphrase-stdin'],
+    { stdin: PASSPHRASE + '\n', hooks: { secondCopyProbe: () => ({ type: 'ntfs', method: 'injected' }) } });
+  mkdirSync(copy);
+  damage(join(copy, '.writer.lock.sqlite'));
+  assert.match((await init()).stderr, /`\.writer\.lock\.sqlite` in the folder of the second copy is damaged; [^\n]* \[FILE\]\n$/u);
+  rmSync(join(copy, '.writer.lock.sqlite'));
+  assert.equal((await init()).code, 0);
 });
 
 test('the first part of one export opens only the parts of that export, not every zip in the folder', async t => {

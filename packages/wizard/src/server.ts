@@ -11,7 +11,7 @@
  *   cloud-sync check), Step 3 (`init`, 4-group recovery confirm, restart `verify-recovery`, lost-key
  *   `vault rekey --all`), Step 4 (second copy check/init/schedule/skip), Step 5 (profiles & consent, masked),
  *   Step 6 (archive check, async import start/status/cancel/skip), and the app page (D-28 part B: `search`,
- *   `timeline`, `show`, `lock`, `status`, and `vault/use` for another vault, A-74). Every other path returns 404.
+ *   `timeline`, `show`, `lock`, `status`, `vault/use` for another vault, A-74, and the drop folder, A-81). Every other path returns 404.
  * - Secrets arrive only in POST bodies (raw body Buffer zeroed immediately after parsing), never in URLs, logs,
  *   pointer/settings/state files, or `/api/state`.
  * - At most ONE keyed child runs at a time (`409 busy`; the app's reads wait their turn instead); keyless status/check calls may overlap.
@@ -26,13 +26,14 @@ import { resolve as resolvePath } from 'node:path';
 import process from 'node:process';
 import { readBody } from './body.ts';
 import { ChildRunner, validateSecretString } from './child.ts';
-import type { ConsentBasis, ConsentSubjectKind, ProfileKind, RunningChildHandle, ScheduleCadence } from './child.ts';
+import type { ChildResult, ConsentBasis, ConsentSubjectKind, ProfileKind, RunningChildHandle, ScheduleCadence } from './child.ts';
 import { cloudSyncWarningText, detectCloudSync } from './cloud-sync.ts';
 import {
   SPEC9_BASIS_LABELS, SPEC9_CHILD_PROMPT_RULE, SPEC9_ERASURE_LIMIT, SPEC9_LEGAL_NOTICE,
   STEP4_FAT32_REFUSAL, STEP4_MODE_A_LABEL, STEP4_SAME_DISK_WARNING, STEP4_SKIP_WARNING,
   STEP4_UNKNOWN_DISK_WARNING, STEP6_STALE_COPY_WARNING,
 } from './copy-text.ts';
+import { DROP_SETTLE_MS, DROP_STOPPED, DropFolder } from './drop-folder.ts';
 import { checkImportPath, inspectNoSymlinkPath, validateRawImportPath } from './import-path.ts';
 import { checkOtherVault, overlaps, samePlace } from './other-vault.ts';
 import { DEFAULT_IDLE_WIPE_MS, PassphraseHolder } from './passphrase.ts';
@@ -44,7 +45,7 @@ import {
   cleanWizardTempFiles, deriveWizardState, writeSettings, writeWizardProgress,
 } from './state.ts';
 import type { DerivedWizardState, HardwareTier } from './state.ts';
-import { LOCKED, readAnswer, readRequest } from './read-side.ts';
+import { errorCode, LOCKED, readAnswer, readRequest } from './read-side.ts';
 import type { ReadCommand } from './read-side.ts';
 
 export type CloseReason = 'closed' | 'heartbeat' | 'timeout' | 'interrupted';
@@ -74,6 +75,8 @@ export interface WizardOptions {
   idleWipeMs?: number;
   /** TEST ONLY: how long the app page has to arrive after the setup page left for it (A-79). */
   handoverMs?: number;
+  /** TEST ONLY: the times of the drop folder (A-81): between two looks, until a file counts as settled, and after a read. */
+  dropTimes?: { lookMs?: number; settleMs?: number; quietMs?: number };
   /** After the close beacon, wait this long for the page to come back (a reload). Default: 3 seconds. */
   closeGraceMs?: number;
   /** The page's heartbeat interval; a page seen within twice this long keeps the wizard alive. Default: 30 seconds. */
@@ -103,6 +106,9 @@ export interface WizardHandle {
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 5 * 60 * 1000;
 /** How long the app page has to arrive after the setup page left for it (A-79). */
 const DEFAULT_HANDOVER_MS = 10_000;
+/** How often BackThought looks into the drop folder, and how long it leaves the vault to a person after a read (A-81). */
+const DROP_LOOK_MS = 15_000;
+const DROP_QUIET_MS = 10_000;
 export const DEFAULT_CLOSE_GRACE_MS = 3000;
 /** The page's heartbeat interval (`HEARTBEAT_MS` in `static/wizard.js`); a page is live for twice this long (R2). */
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -170,6 +176,9 @@ const JSON_POST_PATHS = new Set([
   '/api/vault/use',
   '/api/open-app',
   '/api/arrive',
+  '/api/drop',
+  '/api/drop/set',
+  '/api/drop/look',
 ]);
 
 /** The page and its files: same-origin, so the page's POSTs (the close beacon too) carry the real Origin (B1). */
@@ -204,6 +213,8 @@ interface ImportJob {
   readonly profile: ProfileKind;
   readonly startedAt: number;
   readonly handle: RunningChildHandle;
+  /** From the drop folder (A-81), not from a form. */
+  readonly dropFolder: boolean;
   state: ImportJobState;
   finishedAt?: number;
   summary?: unknown;
@@ -348,7 +359,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
    * A-79: the setup page `from` goes to the app page, so its close does not lock. One app page can claim this, within
    * `handoverMs`. Every lock, idle wipe and close of another page ends it.
    */
-  let handover: { from: string; left: boolean; claimed: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
+  let handover: { from: string; left: boolean; claimed: boolean; arrived: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
   const endHandover = () => {
     clearTimeout(handover?.timer);
     handover = undefined;
@@ -457,6 +468,15 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   let rekeyOutcomeUnknown = false;
   let unlockFailures = 0;
   let activeImport: ImportJob | undefined;
+  /** The last import that a person started: an import from the drop folder must not hide its result. */
+  let manualImport: ImportJob | undefined;
+  let dropFolder: DropFolder | undefined;
+  let dropTimer: ReturnType<typeof setInterval> | undefined;
+  const dropSettleMs = options.dropTimes?.settleMs ?? DROP_SETTLE_MS;
+  const dropQuietMs = options.dropTimes?.quietMs ?? DROP_QUIET_MS;
+  /** When the last read ended (a monotonic time), and whether an automatic import refused one. */
+  let lastRead = -Infinity;
+  let readRefused = false;
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let wallTimer: ReturnType<typeof setTimeout> | undefined;
   let beatTimer: ReturnType<typeof setInterval> | undefined;
@@ -501,7 +521,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     const locked = () => sendJson(response, LOCKED.status, LOCKED.body);
     if (!passphrase.has() || lockCount !== lockedAt) return locked();
-    passphrase.touch();
+    // `auto`: the page asks again after an automatic import. Files that arrive must not keep the vault unlocked (A-81).
+    if (payload.auto !== true) passphrase.touch();
     const request = readRequest(command, payload);
     if (typeof request === 'string') return sendJson(response, 200, { ok: false, code: 'failed', error: request });
 
@@ -518,7 +539,9 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (replaced || closing) return sendJson(response, 200, { ok: false, code: 'replaced' });
     if (lockCount !== lockedAt) return locked();
     if (isImportActive()) {
-      return sendJson(response, 200, { ok: false, code: 'importing',
+      const fromDrop = activeImport!.dropFolder;
+      if (fromDrop) readRefused = true;
+      return sendJson(response, 200, { ok: false, code: 'importing', ...(fromDrop ? { dropFolder: true } : {}),
         error: 'An import is running. You can search and read again when it is finished.' });
     }
     const secret = passphrase.copy();
@@ -531,6 +554,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     } finally {
       activeRead = undefined;
       keyedRunning = false;
+      lastRead = performance.now();
       scheduleCloseIfOrphaned();
     }
     if (lockCount !== lockedAt) return locked();
@@ -567,6 +591,10 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     }
     return activeHome;
   };
+
+  /** An automatic import is no step of the person, so a refusal names it. Not while locked. */
+  const busyText = (text: string): string => (isImportActive() && activeImport!.dropFolder && passphrase.has()
+    ? 'Files from the drop folder are being imported. Wait until that is finished, then try again.' : text);
 
   const requirePassphrase = (response: ServerResponse): Buffer | undefined => {
     const copy = passphrase.copy();
@@ -628,27 +656,33 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     };
   };
 
-  const formatImportJobStatus = () => {
-    if (activeImport === undefined) {
-      return { ok: true, job: null };
-    }
-    const end = activeImport.finishedAt ?? Date.now();
+  const formatImportJob = (job: ImportJob) => {
+    const shown = {
+      jobId: job.jobId,
+      profile: job.profile,
+      state: job.state,
+      elapsedMs: Math.max(0, (job.finishedAt ?? Date.now()) - job.startedAt),
+      ...(job.dropFolder ? { dropFolder: true } : {}),
+    };
+    // This answer needs no passphrase, and the summary holds the name of the file.
+    if (job.dropFolder && !passphrase.has()) return shown;
     return {
-      ok: true,
-      job: {
-        jobId: activeImport.jobId,
-        profile: activeImport.profile,
-        state: activeImport.state,
-        elapsedMs: Math.max(0, end - activeImport.startedAt),
-        ...(activeImport.summary !== undefined ? { summary: activeImport.summary } : {}),
-        ...(activeImport.summaryUnavailable === true ? { summaryUnavailable: true } : {}),
-        ...(activeImport.error !== undefined ? { error: activeImport.error } : {}),
-        ...(activeImport.vaultStatus !== undefined ? { vaultStatus: activeImport.vaultStatus } : {}),
-        ...(activeImport.vaultStatusAvailable !== undefined ? { vaultStatusAvailable: activeImport.vaultStatusAvailable } : {}),
-        ...(activeImport.staleCopyWarning !== undefined ? { staleCopyWarning: activeImport.staleCopyWarning } : {}),
-      },
+      ...shown,
+      ...(job.summary !== undefined ? { summary: job.summary } : {}),
+      ...(job.summaryUnavailable === true ? { summaryUnavailable: true } : {}),
+      ...(job.error !== undefined ? { error: job.error } : {}),
+      ...(job.vaultStatus !== undefined ? { vaultStatus: job.vaultStatus } : {}),
+      ...(job.vaultStatusAvailable !== undefined ? { vaultStatusAvailable: job.vaultStatusAvailable } : {}),
+      ...(job.staleCopyWarning !== undefined ? { staleCopyWarning: job.staleCopyWarning } : {}),
     };
   };
+
+  /** `earlierJob`: the last import from a form, while `job` is one from the drop folder. */
+  const formatImportJobStatus = () => ({
+    ok: true,
+    job: activeImport === undefined ? null : formatImportJob(activeImport),
+    ...(activeImport?.dropFolder === true && manualImport !== undefined ? { earlierJob: formatImportJob(manualImport) } : {}),
+  });
 
   const stepOne = async (response: ServerResponse) => {
     passphrase.touch();
@@ -701,7 +735,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
   const stepTwoSave = (payload: Record<string, unknown>, response: ServerResponse) => {
     passphrase.touch();
     if (keyedRunning || verifyRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running vault operation to finish before changing location.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running vault operation to finish before changing location.') });
       return;
     }
     const rawPath = explicitVault !== undefined ? explicitVault : (typeof payload.path === 'string' ? payload.path : '');
@@ -814,7 +848,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault step is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault step is already running.') });
       return;
     }
     const pass = payload.passphrase;
@@ -900,7 +934,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (verifyRunning || keyedRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'A recovery key check is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('A recovery key check is already running.') });
       return;
     }
     const key = payload.recoveryKey;
@@ -949,7 +983,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'A vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('A vault operation is already running.') });
       return;
     }
     const currentPass = payload.currentPassphrase;
@@ -1047,7 +1081,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       return;
     }
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const pass = payload.passphrase;
@@ -1082,6 +1116,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
           profiles: maskedProfiles,
           state: buildPublicState(),
         });
+        setImmediate(unlockedForDrop); // after this step has let go of the vault
         return;
       }
       const line = result.errorLine ?? '';
@@ -1131,7 +1166,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         handover = undefined;
         if (unused) passphrase.wipe(); // the setup page is gone and no app page came
       }, handoverMs).unref();
-      handover = { from, left: false, claimed: false, timer };
+      handover = { from, left: false, claimed: false, arrived: false, timer };
     }
     sendJson(response, 200, { ok });
   };
@@ -1160,7 +1195,9 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       const profiles = result.code === 0 ? projectMaskedProfiles(result.json) : undefined;
       if (profiles === undefined || response.destroyed) return giveUp();
       if (!stillWanted(lockedAt, response)) return;
+      if (handover !== undefined) handover.arrived = true;
       sendJson(response, 200, { ok: true, profiles, state: buildPublicState() });
+      setImmediate(unlockedForDrop);
     } finally {
       keyedRunning = false;
     }
@@ -1178,7 +1215,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     const current = activeHome;
     if (current === undefined) return refuse('Finish the setup of your first vault.');
     if (keyedRunning || verifyRunning || checkRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'BackThought is still working, for example on an import. Wait for it to finish, then try again.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('BackThought is still working, for example on an import. Wait for it to finish, then try again.') });
       return;
     }
     let home = earlierHome;
@@ -1210,7 +1247,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     wipePendingRecovery();
     // `unlockFailures` stays: otherwise a change to another vault and back would end the waiting time.
     rekeyOutcomeUnknown = false;
-    activeImport = undefined;
+    activeImport = manualImport = undefined;
     activeHome = home;
     sendJson(response, 200, { ok: true, home, setup: !deriveWizardState(home).stepsUnlocked });
   };
@@ -1290,7 +1327,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const rawTarget = typeof payload.target === 'string' ? payload.target : '';
@@ -1407,7 +1444,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running vault operation to finish before updating the schedule.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running vault operation to finish before updating the schedule.') });
       return;
     }
     const rawCadence = typeof payload.cadence === 'string' ? payload.cadence : '';
@@ -1434,7 +1471,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running vault operation to finish before skipping Step 4.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running vault operation to finish before skipping Step 4.') });
       return;
     }
     const derived = deriveWizardState(home);
@@ -1451,7 +1488,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const passA = requirePassphrase(response);
@@ -1489,7 +1526,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const kind = typeof payload.profile === 'string' ? payload.profile : '';
@@ -1533,7 +1570,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const kind = typeof payload.profile === 'string' ? payload.profile : '';
@@ -1592,7 +1629,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || verifyRunning) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Another vault operation is already running.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Another vault operation is already running.') });
       return;
     }
     const passA = requirePassphrase(response);
@@ -1638,52 +1675,20 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     sendJson(response, 200, check);
   };
 
-  /** Step 6: start async import job -> 202 { ok: true, jobId } or 409 busy / 401 passphrase_required. */
-  const stepSixStartImport = (payload: Record<string, unknown>, response: ServerResponse) => {
-    const home = requireStepsUnlocked(response);
-    if (home === undefined) return;
-    passphrase.touch();
-    if (keyedRunning || verifyRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'An import or another vault operation is already running.' });
-      return;
-    }
-    const rawPath = typeof payload.path === 'string' ? payload.path : '';
-    const checked = checkImportPath(rawPath, home, process.platform);
-    if (!checked.ok || checked.path === undefined) {
-      sendJson(response, 400, { ok: false, error: checked.error ?? 'Invalid archive path.' });
-      return;
-    }
-    // Reject explicit malformed profile values instead of silently defaulting them to 'me'.
-    let rawProfile: string;
-    if (payload.profile === undefined || payload.profile === '') {
-      rawProfile = 'me';
-    } else if (typeof payload.profile === 'string') {
-      rawProfile = payload.profile;
-    } else {
-      sendJson(response, 400, { ok: false, error: 'Choose a valid profile (me, partner, child, or other).' });
-      return;
-    }
-    if (!PROFILE_KINDS.has(rawProfile)) {
-      sendJson(response, 400, { ok: false, error: 'Choose a valid profile (me, partner, child, or other).' });
-      return;
-    }
-    const profile = rawProfile as ProfileKind;
-    // The page always names a source. Without one the command recognises the sources with exact paths, as before.
-    const source = payload.source === undefined ? undefined : importSources.find(each => each.id === payload.source)?.id;
-    if (payload.source !== undefined && source === undefined) {
-      sendJson(response, 400, { ok: false, error: 'Choose where the file comes from.' });
-      return;
-    }
-    const passBuf = requirePassphrase(response);
-    if (passBuf === undefined) return;
-
+  /**
+   * Start one import and settle it, for the forms and for the drop folder (A-81). The caller has checked everything. Throws
+   * when it cannot start; then nothing is left behind. `settled` never rejects.
+   */
+  const startImportJob = (
+    home: string, path: string, profile: ProfileKind, source: string | undefined, passBuf: Buffer, fromDrop: boolean,
+  ): { job: ImportJob; settled: Promise<ChildResult> } => {
     keyedRunning = true;
     let handle: RunningChildHandle;
     try {
       handle = children.start({
         command: 'import',
         vault: home,
-        path: checked.path,
+        path,
         profile,
         ...(source !== undefined ? { source } : {}),
         secrets: [passBuf],
@@ -1691,8 +1696,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     } catch (error) {
       passBuf.fill(0);
       keyedRunning = false;
-      sendJson(response, 400, { ok: false, error: error instanceof Error ? error.message : 'Could not start import.' });
-      return;
+      throw error;
     }
 
     const job: ImportJob = {
@@ -1700,14 +1704,17 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       profile,
       startedAt: Date.now(),
       handle,
+      dropFolder: fromDrop,
       state: 'running',
     };
     activeImport = job;
+    if (!fromDrop) manualImport = job;
 
-    // Attach single supervised async settlement BEFORE sending 202 so a response write error cannot orphan the child or lock.
-    void (async () => {
+    // One supervised settlement, attached before anything else, so an error of the caller cannot orphan the child or lock.
+    const settled = (async (): Promise<ChildResult> => {
+      let result: ChildResult = { code: null, killed: false };
       try {
-        const result = await handle.done;
+        result = await handle.done;
         if (result.code === 0) {
           // Exit 0 wins over any racing cancel (A-64 §5). Enter non-cancellable finalizing while collecting status.
           job.state = 'finalizing';
@@ -1748,9 +1755,56 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
         keyedRunning = false;
         scheduleCloseIfOrphaned();
       }
+      return result;
     })();
+    return { job, settled };
+  };
 
-    sendJson(response, 202, { ok: true, jobId: job.jobId, warnings: checked.warnings });
+  /** Step 6: start async import job -> 202 { ok: true, jobId } or 409 busy / 401 passphrase_required. */
+  const stepSixStartImport = (payload: Record<string, unknown>, response: ServerResponse) => {
+    const home = requireStepsUnlocked(response);
+    if (home === undefined) return;
+    passphrase.touch();
+    if (keyedRunning || verifyRunning || isImportActive()) {
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('An import or another vault operation is already running.') });
+      return;
+    }
+    const rawPath = typeof payload.path === 'string' ? payload.path : '';
+    const checked = checkImportPath(rawPath, home, process.platform);
+    if (!checked.ok || checked.path === undefined) {
+      sendJson(response, 400, { ok: false, error: checked.error ?? 'Invalid archive path.' });
+      return;
+    }
+    // Reject explicit malformed profile values instead of silently defaulting them to 'me'.
+    let rawProfile: string;
+    if (payload.profile === undefined || payload.profile === '') {
+      rawProfile = 'me';
+    } else if (typeof payload.profile === 'string') {
+      rawProfile = payload.profile;
+    } else {
+      sendJson(response, 400, { ok: false, error: 'Choose a valid profile (me, partner, child, or other).' });
+      return;
+    }
+    if (!PROFILE_KINDS.has(rawProfile)) {
+      sendJson(response, 400, { ok: false, error: 'Choose a valid profile (me, partner, child, or other).' });
+      return;
+    }
+    const profile = rawProfile as ProfileKind;
+    // The page always names a source. Without one the command recognises the sources with exact paths, as before.
+    const source = payload.source === undefined ? undefined : importSources.find(each => each.id === payload.source)?.id;
+    if (payload.source !== undefined && source === undefined) {
+      sendJson(response, 400, { ok: false, error: 'Choose where the file comes from.' });
+      return;
+    }
+    const passBuf = requirePassphrase(response);
+    if (passBuf === undefined) return;
+
+    try {
+      const { job } = startImportJob(home, checked.path, profile, source, passBuf, false);
+      sendJson(response, 202, { ok: true, jobId: job.jobId, warnings: checked.warnings });
+    } catch (error) {
+      sendJson(response, 400, { ok: false, error: error instanceof Error ? error.message : 'Could not start import.' });
+    }
   };
 
   /** Step 6: idempotent cancel for a specific jobId (stale ID -> 409; non-cancellable once finalizing/terminal). */
@@ -1763,6 +1817,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       sendJson(response, 409, { ok: false, error: 'No matching import job is running.' });
       return;
     }
+    // Also when this file ends well in the same moment: the person wants the queue to stop.
+    if (activeImport.dropFolder && isImportActive()) dropFolder?.pause(DROP_STOPPED);
     if (activeImport.state === 'running') {
       const targetJob = activeImport;
       targetJob.state = 'cancelling';
@@ -1779,7 +1835,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (home === undefined) return;
     passphrase.touch();
     if (keyedRunning || isImportActive()) {
-      sendJson(response, 409, { ok: false, code: 'busy', error: 'Wait for the running import to finish or cancel it first.' });
+      sendJson(response, 409, { ok: false, code: 'busy', error: busyText('Wait for the running import to finish or cancel it first.') });
       return;
     }
     const derived = deriveWizardState(home);
@@ -1797,6 +1853,80 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       vaultStatus,
       state: buildPublicState(),
     });
+  };
+
+  // ----- The drop folder (A-81) -----
+
+  /** One for each vault: nothing of another vault's folder stays. */
+  const dropFolderOf = (home: string): DropFolder => {
+    if (dropFolder?.home !== home) {
+      dropFolder = new DropFolder(home, { env, settleMs: dropSettleMs, importFile: path => importDropped(home, path) });
+    }
+    return dropFolder;
+  };
+
+  const importDropped = async (home: string, path: string): Promise<ChildResult | undefined> => {
+    const lockedAt = lockCount;
+    const couldNotStart = () => { dropFolderOf(home).pause('The import could not start.'); return undefined; };
+    if (!checkImportPath(path, home, process.platform).ok) return couldNotStart();
+    const secret = passphrase.copy();
+    if (secret === undefined) return undefined;
+    let settled: Promise<ChildResult>;
+    try {
+      ({ settled } = startImportJob(home, path, 'me', undefined, secret, true));
+    } catch {
+      return couldNotStart();
+    }
+    readRefused = false;
+    const result = await settled;
+    if (readRefused) lastRead = performance.now(); // the page asks again now: leave it the time for that
+    if (result.code !== 0 && errorCode(result.errorLine) === 'AUTH' && lockCount === lockedAt) passphrase.wipe();
+    return result;
+  };
+
+  /**
+   * Look into the drop folder and import what is ready. Only a timer or a step of the person calls this, and nothing here
+   * extends the idle limit. A lock, or the last page that closes, lets the running import end and starts no next one.
+   */
+  const lookForFiles = () => {
+    const home = activeHome;
+    if (closing || home === undefined || !passphrase.has()) return;
+    const lockedAt = lockCount;
+    void dropFolderOf(home).run(() => !closing && lockCount === lockedAt && activeHome === home && passphrase.has() && livePageSeen()
+      && !keyedRunning && !verifyRunning && !isImportActive() && activeRead === undefined && waitingReads.size === 0
+      // Before the app page is in, an import would end its way from the setup (A-79).
+      && (handover === undefined || handover.arrived)
+      && performance.now() - lastRead >= dropQuietMs && setupFinished(deriveWizardState(home)));
+  };
+
+  const unlockedForDrop = () => {
+    if (activeHome !== undefined) dropFolderOf(activeHome).resume();
+    lookForFiles();
+  };
+
+  /** `/api/drop` only reads, for the page's timer. The other two are steps of the person. */
+  const handleDrop = (path: string, payload: Record<string, unknown>, response: ServerResponse, lockedAt: number) => {
+    const home = requireStepsUnlocked(response);
+    if (home === undefined) return;
+    if (!passphrase.has() || lockCount !== lockedAt) return sendJson(response, LOCKED.status, LOCKED.body);
+    const folder = dropFolderOf(home);
+    if (path !== '/api/drop') passphrase.touch();
+    if (path === '/api/drop/set') {
+      if (typeof payload.on !== 'boolean') return sendJson(response, 400, { ok: false, error: 'Choose on or off.' });
+      const done = payload.on ? folder.turnOn(payload.confirm === true) : folder.turnOff();
+      if (!done.ok) return sendJson(response, 200, done);
+      lookForFiles();
+    } else if (path === '/api/drop/look') {
+      folder.resume();
+      lastRead = -Infinity;
+      lookForFiles();
+      setTimeout(lookForFiles, dropSettleMs).unref(); // a file that was seen for the first time is settled then
+    }
+    const state = folder.state();
+    const finished = setupFinished(deriveWizardState(home));
+    sendJson(response, 200, { ok: true, ...state,
+      problem: state.on && !finished ? 'Files are imported when the setup is finished. Open the setup page to finish it.' : state.problem,
+      jobId: state.current !== null && activeImport?.dropFolder === true && isImportActive() ? activeImport.jobId : null });
   };
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
@@ -1980,6 +2110,11 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
       case '/api/arrive':
         await handleArrive(id, response, lockedAt);
         return;
+      case '/api/drop':
+      case '/api/drop/set':
+      case '/api/drop/look':
+        handleDrop(path, jsonPayload, response, lockedAt);
+        return;
       case '/api/vault/use':
         await afterRead();
         useVault(jsonPayload, response);
@@ -2083,6 +2218,7 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     clearTimeout(closeTimer);
     clearTimeout(wallTimer);
     clearInterval(beatTimer);
+    clearInterval(dropTimer);
     server.close();
     server.closeAllConnections();
     await stoppingChildren;
@@ -2131,6 +2267,8 @@ export async function startWizard(options: WizardOptions): Promise<WizardHandle>
     if (closing || children.running > 0) return;
     if (Date.now() - lastActivity > heartbeatTimeoutMs) void stop('heartbeat');
   }, Math.max(10, Math.min(15_000, Math.floor(heartbeatTimeoutMs / 4)))).unref();
+
+  dropTimer = setInterval(lookForFiles, options.dropTimes?.lookMs ?? DROP_LOOK_MS).unref();
 
   return {
     url: `http://127.0.0.1:${port}/?token=${token}`,

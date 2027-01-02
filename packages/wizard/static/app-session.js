@@ -99,6 +99,8 @@ export function createSession({ onLock, onStop, onStatus }) {
     return answer(post(path, payload));
   }
 
+  const read = (path, request, auto) => (auto ? answer(post(path, { ...request, auto })) : call(path, request));
+
   function watchIdle() {
     clearTimeout(idleTimer);
     if (idleMs > 0) idleTimer = setTimeout(() => { void status(); }, idleMs + 500);
@@ -152,8 +154,9 @@ export function createSession({ onLock, onStop, onStatus }) {
     lock,
     status,
     isUnlocked: () => unlocked,
-    search: request => call('/api/search', request),
-    timeline: request => call('/api/timeline', request),
+    /** `auto`: asked again by the page after an automatic import. That is no sign of use (A-81). */
+    search: (request, auto) => read('/api/search', request, auto),
+    timeline: (request, auto) => read('/api/timeline', request, auto),
     show: itemId => call('/api/show', { itemId }),
     startImport: request => call('/api/import', request),
     /** What the lock screen needs to change the vault: its folder, and whether BackThought was started for one folder only. */
@@ -169,6 +172,10 @@ export function createSession({ onLock, onStop, onStatus }) {
     /** Works without the passphrase. */
     stopImport: jobId => answer(post('/api/import/cancel', { jobId })).then(status),
     cancelImport: jobId => call('/api/import/cancel', { jobId }),
+    /** The drop folder (A-81): its state for a timer, and the two steps of the person. */
+    drop: () => answer(post('/api/drop')),
+    setDrop: (on, confirm) => call('/api/drop/set', { on, confirm }),
+    lookNow: () => call('/api/drop/look'),
     importStatus: () => answer(fetch('/api/import/status', { credentials: 'same-origin', cache: 'no-store' })),
   };
 }

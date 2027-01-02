@@ -204,6 +204,44 @@ new version of that record. Search and the timeline then show the new version on
 - An import never stores the same line twice. So you cannot go back to an earlier text by importing its file again.
 - A record in a collection that you named yourself with `--collection` is separate from the same record elsewhere.
 
+### The drop folder
+
+BackThought can import files by itself from one folder. You, or another program, save `.zip` files there. It works only
+while BackThought is open and unlocked. Nothing runs when it is closed.
+
+1. Choose **Import** in the app page. Under "Drop folder", choose **Turn on**. The page then shows the path of the folder.
+   It is beside your vault and has the same name with `-drop` at the end.
+2. Save a file there: a records file, a Google Takeout export, or another export that BackThought knows by itself. For a
+   ChatGPT or Claude export, or for notes, use the form on the page.
+3. BackThought looks every 15 seconds. It waits until the file is completely saved, and until you have not searched or read
+   for 10 seconds. To start at once, choose **Look now**.
+
+- An imported file moves to the subfolder `Imported`. A file that BackThought does not know, that is damaged, or in which
+  no record could be read, moves to `Not imported`, and the page shows why. BackThought never deletes a file there, and the files are not encrypted. Delete
+  them yourself when you do not need them any more.
+- Everything in the folder is saved as your own data.
+- If your export has more than one part, do not save it here: put all parts in one folder, and choose part 1 in
+  the form. Parts that are here together stay where they are. But a part 1 that arrives alone is imported, because an export with only one part has the
+  same name. It is then in `Imported`, and the page says so when a later part of a Takeout export arrives.
+- A file that cannot be opened, for example because another program uses it, waits. After 2 minutes BackThought goes on with
+  the newer files and tries this one again at each look.
+- A file that changes while it is imported is imported again when it stays the same. If that happens three times in a row, the
+  page says so.
+- If something else goes wrong, for example a full disk, the file stays and BackThought pauses. It goes on when you unlock
+  it the next time or choose **Look now**. **Stop import** pauses it too.
+- The folder can hold at most 1,000 files and folders at its top level. With more, BackThought imports nothing from it.
+- **Turn off** stops the imports. The folder and its files stay.
+
+#### For programs that save files there
+
+- Write the file under a name with another ending, such as `export.zip.part`. Rename it to `.zip` when it is complete.
+- Write the files in the order in which they were made. BackThought imports the file with the oldest time first, then by
+  name. Keep the time of a file when you copy it.
+- Do not end a name in `-1.zip`, `-01.zip` or `-001.zip`: BackThought takes that for the first part of a larger export. So do
+  not use a date with hyphens either: `export-2027-01-01.zip` and `export-2027-01-02.zip` look like two parts of one export.
+  Write `export-20270101.zip`.
+- The same `id` in a later file is a new version of that record (see [the records file](#the-records-file)).
+
 ## 3. Search
 
 ### In your browser
@@ -402,6 +440,13 @@ second-copy drive so old keys are replaced there too.
 - **Encrypted index failed to load (`[ADDON]`):** Run `backthought check` to see if
   your OS/architecture matches the bundle (Windows x64 or Linux x86_64 with
   glibc 2.35+).
+- **The search index is damaged (`[INDEX_DAMAGED]`):** Close BackThought everywhere. Rename the folder `index` in the BackThought
+  folder, for example to `index-old`. Then run `backthought index rebuild`. It makes a new index from your
+  vault. When search works again, delete `index-old`: it is an old copy, and a later erasure does not reach it.
+- **A lock file is damaged (`[FILE]`, and the message names a file that ends in `.lock.sqlite`):** Close BackThought
+  everywhere. Then delete only the file that the message names, and try again. BackThought makes a new one. The file is in
+  the folder `vault` of the BackThought folder, in `vault/keyring`, or in the folder of the second copy. Be careful in
+  `vault/keyring`: the file `keyring.json` there holds your keys. Without it, nobody can open your vault.
 - **Vault busy (`[BUSY]`):** Only one heavy BackThought command runs on a vault at
   a time. Wait for the active command or wizard step to finish.
 - **Rollback or tamper warning on a second copy:** Stop immediately. Do not

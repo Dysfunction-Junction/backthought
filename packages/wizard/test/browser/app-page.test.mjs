@@ -1,7 +1,7 @@
 // D-28 part B: the app page in a real browser, against a synthetic vault. `npm run test:browser` after a build.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -894,4 +894,165 @@ test('dates: a year over 9999 gives a sentence', async t => {
   await page.days('', '9999-12-31');
   assert.ok((await page.titles()).length > 5);
   assertQuiet(page);
+});
+
+/** A records file with one made-up note, changed an hour ago. */
+async function note(folder, name, title) {
+  const path = join(folder, name);
+  await writeZipArchive(path, [{ path: 'backthought-records/v1/notes/made-up.jsonl', compression: 'deflate',
+    data: Buffer.from(`${JSON.stringify({ v: 1, id: 'note-1', title, text: `About the ${title}.`, time: '2026-12-31T10:00:00Z' })}\n`, 'utf8') }]);
+  utimesSync(path, Date.now() / 1000 - 3600, Date.now() / 1000 - 3600);
+}
+const dropTimes = { lookMs: 200, settleMs: 300, quietMs: 500 };
+
+test('the drop folder: turn it on, save a file, and see it in the timeline without a reload', async t => {
+  const { page, server } = await unlocked(t, { dropTimes });
+  await page.go('timeline');
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  assert.deepEqual([await page.text('#drop-switch'), await page.shows('#drop-path'), await page.shows('#drop-look')], ['Turn on', false, false]);
+  await page.click('#drop-switch');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn off'", 'on');
+  assert.equal(await page.js('document.activeElement.id'), 'drop-switch');
+  const folder = await page.text('#drop-path');
+  assert.ok(folder.startsWith(dir) && folder.endsWith('-drop'), folder);
+  assert.match(await page.text('#drop'), /are not encrypted, also after the import/u);
+  writeFileSync(join(folder, 'list.txt'), 'made up');
+  await note(folder, 'lantern\u202egpj.zip', 'paper lantern');
+  await page.until("document.querySelector('#drop-files li')", 'the result');
+  assert.match(await page.text('#drop-files'), /^lanterngpj\.zip\n.*Imported: 1 added, 0 already there, 0 skipped\.$/u);
+  await page.until("document.getElementById('drop-state').textContent === '1 other file is not a .zip file.'", 'the other file');
+  assert.equal(await page.shows('#import-result'), false, 'it is not shown as an import of the form');
+  for (const width of [1280, 360]) {
+    await page.size(width, 740);
+    assert.equal(await page.js('document.documentElement.scrollWidth <= innerWidth'), true, String(width));
+  }
+  await page.size(1280, 800);
+  await page.go('timeline');
+  await until(async () => (await page.titles())[0] === 'paper lantern', 'the note in the timeline');
+
+  await page.click('#lock');
+  await page.until("!document.getElementById('gate').hidden", 'the lock');
+  assert.doesNotMatch(await page.js("document.getElementById('drop').textContent"), /-drop|lantern/u);
+  await page.unlock(DEMO_PASSPHRASE);
+  await page.go('import');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn off' && !document.getElementById('drop-switch').disabled", 'still on');
+  await page.click('#drop-switch');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn on'", 'off');
+  assert.deepEqual([await page.shows('#drop-path'), existsSync(join(folder, 'Imported')), server.passphrase.has()], [false, true, true]);
+  assertQuiet(page);
+});
+
+test('a search and a timeline that an automatic import refused come by themselves, without the focus; Stop import pauses', async t => {
+  const { page, release } = await unlocked(t, { hold: true, dropTimes });
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  await page.click('#drop-switch');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn off'", 'on');
+  const folder = await page.text('#drop-path');
+  await note(folder, 'lantern.zip', 'paper lantern');
+  await page.until("/^Importing lantern\\.zip/u.test(document.getElementById('drop-state').textContent)", 'the import');
+  assert.equal(await page.js("document.getElementById('import-start').disabled"), true);
+  await page.click('#drop-stop');
+  await page.until("/^Paused\\. You stopped the import\\./u.test(document.getElementById('drop-state').textContent)", 'the pause');
+  await page.until("document.getElementById('drop-stop').hidden", 'the end of the stop');
+  assert.equal(await page.js('document.activeElement.id'), 'drop-look', 'the focus does not get lost with the button');
+  assert.ok(existsSync(join(folder, 'lantern.zip')));
+  await page.click('#drop-look');
+  await page.until("/^Importing/u.test(document.getElementById('drop-state').textContent)", 'the import again');
+
+  await page.go('timeline');
+  await page.until("/Import running/u.test(document.getElementById('timeline-days').textContent)", 'the refused timeline');
+  await page.go('search');
+  await page.js("document.getElementById('query').focus()");
+  await page.type('lantern');
+  await page.enter();
+  await page.until("/Import running/u.test(document.getElementById('search-results').textContent)", 'the refused search');
+  await page.js("document.getElementById('lock').focus()");
+  await page.hold('/api/search', 'again');
+  release();
+  await page.release('again');
+  await until(async () => (await page.titles()).includes('paper lantern'), 'the search again');
+  assert.equal(await page.js('document.activeElement.id'), 'lock');
+  const asked = await page.js("window.sent.filter(([url]) => url === '/api/search').map(([, body]) => JSON.parse(body).auto)");
+  assert.deepEqual(asked, [true], 'once, and not as a sign of use');
+  await page.go('timeline');
+  await until(async () => (await page.titles())[0] === 'paper lantern', 'the timeline again');
+  assertQuiet(page);
+});
+
+test('a refused next page of the timeline comes by itself and leaves the focus and the place in the list', async t => {
+  const { page, release } = await unlocked(t, { hold: true, dropTimes });
+  await page.go('timeline');
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  await page.click('#drop-switch');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn off'", 'on');
+  await note(await page.text('#drop-path'), 'lantern.zip', 'paper lantern');
+  await page.until("/^Importing/u.test(document.getElementById('drop-state').textContent)", 'the import');
+  await page.go('timeline');
+  await page.click('#timeline-more');
+  await page.until("/An import is running/u.test(document.getElementById('timeline-status').textContent)", 'the refusal');
+  const place = () => page.js('[document.activeElement.dataset.item, Math.round(document.activeElement.getBoundingClientRect().top)]');
+  await page.js("document.querySelectorAll('#timeline-view .entry')[20].focus()");
+  const before = await place();
+  assert.ok(before[0]);
+  release();
+  await until(async () => (await page.titles()).length > 50, 'the next page');
+  const now = await place();
+  assert.equal(now[0], before[0]);
+  assert.ok(Math.abs(now[1] - before[1]) <= 2, `${before} ${now}`);
+  assertQuiet(page);
+});
+
+test('the drop folder cannot be turned on: the alert is not said again when its text is the same', async t => {
+  const { page, server } = await unlocked(t, { dropTimes });
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  writeFileSync((await page.js("fetch('/api/drop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pageId: '0'.repeat(32) }) }).then(answer => answer.json())")).path, 'made up');
+  await page.click('#drop-switch');
+  await page.until("/There is a file where the drop folder should be/u.test(document.getElementById('drop-error').textContent)", 'the alert');
+  await page.js("window.said = 0; new MutationObserver(() => { window.said++; }).observe(document.getElementById('drop-error'), { childList: true, characterData: true, subtree: true })");
+  await page.hold('/api/drop/set', 'again');
+  await page.click('#drop-switch');
+  await page.release('again');
+  await sleep(300);
+  assert.equal(await page.js('window.said'), 0);
+  assert.equal(server.passphrase.has(), true);
+});
+
+test('setup, step 6: an import from the drop folder is not shown as its own, and a refused start says why', async t => {
+  const { page, release, server } = await unlocked(t, { hold: true, dropTimes, closeGraceMs: DEFAULT_CLOSE_GRACE_MS });
+  await page.go('import');
+  await page.until("!document.getElementById('drop-switch').disabled", 'the state');
+  await page.click('#drop-switch');
+  await page.until("document.getElementById('drop-switch').textContent === 'Turn off'", 'on');
+  const folder = await page.text('#drop-path');
+  await page.js("location.assign('/setup')");
+  await page.until("document.querySelectorAll('#import-source option').length > 1", 'the sources');
+  await page.js("document.getElementById('unlock-pass').focus()");
+  await page.type(DEMO_PASSPHRASE);
+  await page.enter();
+  await page.until("document.getElementById('unlock-banner').hidden", 'unlocked');
+  await page.click('[data-step="6"]');
+  await until(() => server.children.running === 0, 'the list of people');
+  await note(folder, 'lantern.zip', 'paper lantern');
+  await until(() => server.children.hasProtectedRunning, 'the import');
+  await page.js('pollImportStatus()');
+  assert.deepEqual([await page.text('#step6-status'), await page.shows('#import-cancel')], ['', false]);
+  await page.js("document.getElementById('import-path').focus()");
+  await page.type(join(dir, 'later.zip'));
+  await page.source('google-takeout');
+  await page.click('#import-start');
+  await page.until("/^Files from the drop folder are being imported/u.test(document.getElementById('step6-status').textContent)", 'the reason');
+  release();
+  await until(() => existsSync(join(folder, 'Imported', 'lantern.zip')), 'the end');
+  await page.click('#import-start');
+  await page.until("/^Import finished/u.test(document.getElementById('step6-status').textContent)", 'its own import');
+  const own = await page.text('#import-summary');
+  assert.match(own, /Items added\s+2\s/u);
+  await note(folder, 'later.zip', 'paper lantern again');
+  await until(() => existsSync(join(folder, 'Imported', 'later.zip')), 'the next one');
+  await page.js('pollImportStatus()');
+  assert.equal(await page.text('#import-summary'), own);
 });
