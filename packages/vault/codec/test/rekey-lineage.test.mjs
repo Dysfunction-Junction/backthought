@@ -15,7 +15,7 @@ import {
   beginCollectionRekey, changePassphrase, collectionGenerations, collectionKeyId, create, createVault, decodeKeyring,
   decodeRecoveryKey, destroyErasureKeys, encodeKeyring, ensureCollectionKeys, erasureEventKeyId, erasureKeyIds,
   finishCollectionRekey, readVaultRecord, rekeyAll, resetPassphrase, retireIndexKey, stageIndexKey, unlockByPassphrase,
-  tombstoneKey, unlockByRecovery, VaultWriter,
+  tombstoneKey, unlockByRecovery, VaultWriter, versionOrder,
 } from '../src/index.ts';
 import { writable } from './vault-fixture.mjs';
 
@@ -768,4 +768,15 @@ test('A-55 rekeyAll refuses (KEY, nothing written) while a collection rekey is i
   const rekeyed = rekey(t, ring, ring.recovery);
   const after = decode(ring.path, ring.vaultId, rekeyed.recovery);
   assert.equal(collectionGenerations(after, 'me', 'me/a').current, 0);
+});
+
+test('the order of versions: the time of the provider first, then the place of the first import (A-82)', () => {
+  const at = '2026-07-08T09:10:11.000Z';
+  const later = '2026-07-08T09:10:12.000Z';
+  assert.equal(versionOrder({}, 7), 7n, 'without a time it is the place, as in the indexes that exist');
+  assert.ok(versionOrder({ changed_at: later }, 1) > versionOrder({ changed_at: at }, 9));
+  assert.ok(versionOrder({ changed_at: at }, 9) > versionOrder({ changed_at: at }, 8));
+  // A rekey copies the older version under a higher number. It stays the older one.
+  assert.ok(versionOrder({ changed_at: at, rekeyed_from: 3, first_seq: 3 }, 9) < versionOrder({ changed_at: at }, 8));
+  assert.ok(versionOrder({ changed_at: '9999-12-31T23:59:59Z' }, Number.MAX_SAFE_INTEGER) < 2n ** 63n, 'fits into an SQLite integer');
 });

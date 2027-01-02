@@ -241,7 +241,10 @@ test('many mails that failed before never hold back older or new mail', async t 
   const last = ok(await me.fetchOnce()).sources.mail;
   assert.deepEqual([last.position.done, last.counts.failing, Object.keys(last.position.later).sort()], [true, 5, bad]);
   google.mail('later', { date: ago(0) });
+  const before = google.log.length;
   assert.equal(ok(await me.fetchOnce()).sources.mail.counts.written, 1);
+  const asked = new Set(google.log.slice(before).map(call => call.path).filter(path => /messages\/b\d$/u.test(path)));
+  assert.equal(asked.size, 3, 'one run asks for failed mails until three in a row fail again');
 });
 
 test('one mail that is always cut off or stuck does not hold back the others; a dead connection ends the run', async t => {
