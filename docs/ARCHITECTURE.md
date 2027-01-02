@@ -758,6 +758,7 @@ interface Deriver {
   concatenating stored messages reproduces the original file byte for byte.
 - **Connected account.** The zip that `packages/connect` writes has one line for each event and contact, and one file for
   each mail (`backthought-account/v1/`). The importer reads it like any other file, without a network (A-82).
+  Of two versions of an event or a contact, the one that Google changed last is the newest.
 - **Lists and chats.** Web history, Facebook messages and the chats of ChatGPT and Claude stand in JSON files that can
   have hundreds of megabytes. `json-list.ts` reads such a list as a stream and holds one entry. Visits and messages are
   grouped by day or month (A-77); a chat with an AI app is one item under its own id, so a later export gives a new
