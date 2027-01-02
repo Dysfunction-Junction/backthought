@@ -30,6 +30,7 @@ export class ZipWriter {
   readonly #name: string;
   readonly #entries: Entry[] = [];
   #fd: number | undefined;
+  #made = false;
   #offset = 0;
   #open: Entry | undefined;
 
@@ -68,6 +69,7 @@ export class ZipWriter {
   begin(name: string): void {
     if (this.#open !== undefined || this.#entries.length === MAX_ENTRIES) throw new ConnectError('INTERNAL');
     this.#fd ??= file(() => openSync(join(this.#folder, `${this.#name}.part`), 'wx', 0o600));
+    this.#made = true;
     const entry: Entry = { name: Buffer.from(name, 'utf8'), start: this.#offset, crc: 0, size: 0 };
     this.#append(this.#header(entry)); // its sizes are written at the end of the entry
     this.#append(entry.name);
@@ -120,20 +122,27 @@ export class ZipWriter {
     end.writeUInt32LE(start, 16);
     this.#append(end);
     const name = `${this.#name}.zip`;
-    file(() => {
-      ftruncateSync(this.#fd!, this.#offset); // a dropped entry can have been longer than what came after it
-      closeSync(this.#fd!);
-      this.#fd = undefined;
-      if (existsSync(join(this.#folder, name))) throw new ConnectError('FILE');
-      renameSync(join(this.#folder, `${this.#name}.part`), join(this.#folder, name));
-    });
+    try {
+      file(() => {
+        ftruncateSync(this.#fd!, this.#offset); // a dropped entry can have been longer than what came after it
+        closeSync(this.#fd!);
+        this.#fd = undefined;
+        if (existsSync(join(this.#folder, name))) throw new ConnectError('FILE');
+        renameSync(join(this.#folder, `${this.#name}.part`), join(this.#folder, name));
+      });
+    } catch (error) {
+      this.abort();
+      throw error;
+    }
+    this.#made = false;
     return name;
   }
 
   /** Remove the unfinished file. */
   abort(): void {
-    if (this.#fd === undefined) return;
-    try { closeSync(this.#fd); } catch { /* it is removed anyway */ }
+    if (!this.#made) return;
+    this.#made = false;
+    try { if (this.#fd !== undefined) closeSync(this.#fd); } catch { /* it is removed anyway */ }
     this.#fd = undefined;
     try { unlinkSync(join(this.#folder, `${this.#name}.part`)); } catch { /* the caller clears the folder at the next start */ }
   }

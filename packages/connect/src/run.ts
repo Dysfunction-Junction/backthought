@@ -10,10 +10,20 @@
  *
  *     sign-in     {"client":{"id","secret"}}
  *                 -> {"type":"open","address"}  {"type":"done","account":{"id","email"},"refreshToken","missing":[...]}
- *     fetch       {"client","account","refreshToken","folder","positions":{"calendar","contacts","mail"}}
+ *     fetch       {"client","account","refreshToken","folder","positions":{"calendar","contacts","mail"},"knownMail":[...]}
  *                 -> {"type":"token","refreshToken"} when Google sent a new one, to be stored at once
  *                    {"type":"done","file","sources":{...}}
  *     disconnect  {"refreshToken"}  ->  {"type":"done"}
+ *
+ * Rules for the caller of `fetch`:
+ * - Import the files of a folder in the order of their names, the oldest first, and before the next fetch. An event and a
+ *   contact have Google's own time of the last change, so they are right in any order but for two changes in one second.
+ * - Save the new positions only after the import of the file.
+ * - `knownMail` is a list of the Gmail ids that the vault has (at most 2,000,000). They are listed and not downloaded. It is
+ *   only needed while the position of the mail is not `done`. Without it everything is read again, and the import skips
+ *   what it has.
+ * - `counts.failing` is the number of mails that could not be read so far, and `counts.givenUp` the number of those that are
+ *   only asked for once a week. Both are about all runs, not only this one. `counts.calendarsFailed` is about this run.
  */
 import { Buffer } from 'node:buffer';
 import { fstatSync, lstatSync, readSync, writeSync } from 'node:fs';
@@ -21,6 +31,7 @@ import { isAbsolute } from 'node:path';
 import process from 'node:process';
 import { asConnectError, ConnectError } from './errors.ts';
 import { fetchAccount } from './fetch.ts';
+import { isMailId } from './mail.ts';
 import { NetworkWall } from './network.ts';
 import type { TestServer } from './network.ts';
 import { revoke, Session, SOURCES, tokenOf } from './session.ts';
@@ -30,7 +41,8 @@ import { at, objectOf, parseObject, textOf } from './values.ts';
 import type { Json } from './values.ts';
 
 const ANSWERS = 3;
-const MAX_INPUT_BYTES = 16 * 1024 * 1024;
+const MAX_INPUT_BYTES = 64 * 1024 * 1024;
+const MAX_KNOWN_MAIL = 2_000_000;
 /** These change where Node connects to, whom it trusts, or print what is sent. */
 const DANGEROUS = /^NODE_(?:OPTIONS|DEBUG|DEBUG_NATIVE|EXTRA_CA_CERTS|TLS_REJECT_UNAUTHORIZED|USE_ENV_PROXY|USE_SYSTEM_CA)$/iu;
 
@@ -129,28 +141,37 @@ function positionsOf(value: unknown): Partial<Record<Source, Json>> {
   return found;
 }
 
-async function perform(task: string, input: Json, network: NetworkWall, options: RunOptions): Promise<Json> {
+function knownMailOf(value: unknown): ReadonlySet<string> {
+  if (value === undefined) return new Set();
+  if (!Array.isArray(value) || value.length > MAX_KNOWN_MAIL || !value.every(isMailId)) throw new ConnectError('USAGE');
+  return new Set(value);
+}
+
+async function perform(task: string, input: Json, network: NetworkWall, options: RunOptions): Promise<void> {
+  const done = (value: object): void => answer({ type: 'done', ...value });
   const test = options.testServer;
   if (task === 'sign-in') {
     only(input, ['client']);
-    return { ...await signIn(network, clientOf(at(input, 'client')), {
+    return signIn(network, clientOf(at(input, 'client')), {
+      deliver: done,
       open: address => answer({ type: 'open', address }),
       ...(test?.signInMs !== undefined ? { timeMs: test.signInMs } : {}),
       ...(test !== undefined ? { signInAddress: `http://127.0.0.1:${test.port}/accounts.google.com/o/oauth2/v2/auth` } : {}),
-    }) };
+    });
   }
   const refreshToken = needed(tokenOf(at(input, 'refreshToken')));
   if (task === 'disconnect') {
     only(input, ['refreshToken']);
     await revoke(network, refreshToken);
-    return {};
+    return done({});
   }
-  only(input, ['client', 'account', 'refreshToken', 'folder', 'positions']);
+  only(input, ['client', 'account', 'refreshToken', 'folder', 'positions', 'knownMail']);
   const account = needed(textOf(at(input, 'account'), 32));
   if (!/^[0-9a-f]{32}$/u.test(account)) throw new ConnectError('USAGE');
   const [client, folder, positions] = [clientOf(at(input, 'client')), folderOf(at(input, 'folder')), positionsOf(at(input, 'positions'))];
+  const knownMail = knownMailOf(at(input, 'knownMail'));
   const session = new Session(network, client, account, refreshToken, token => answer({ type: 'token', refreshToken: token }));
-  return { ...await fetchAccount(session, { account, folder, positions }) };
+  done(await fetchAccount(session, { account, folder, positions, knownMail }));
 }
 
 /** Run the command that the arguments name. Returns the exit code: 0 good, 1 wrong use, 2 failed. */
@@ -175,7 +196,7 @@ export async function run(options: RunOptions = {}): Promise<number> {
     pipe = true;
     const input = readInput();
     network = new NetworkWall(options.testServer);
-    answer({ type: 'done', ...await perform(task, input, network, options) });
+    await perform(task, input, network, options);
     return 0;
   } catch (error) {
     return report(error);

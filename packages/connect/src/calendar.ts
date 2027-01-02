@@ -6,7 +6,7 @@
 import { isStatus } from './session.ts';
 import { LineFile } from './zip-writer.ts';
 import { at, listOf, objectOf, shortHash, stableJson, textOf } from './values.ts';
-import { markerOf, MAX_FILE_BYTES, MAX_LINE_CHARS, page, pagesOf } from './source.ts';
+import { markerOf, MAX_FILE_BYTES, MAX_LINE_CHARS, ofOneThing, page, pagesOf } from './source.ts';
 import type { Progress, Run } from './source.ts';
 
 /** Calendars that Google fills: public holidays, and the birthdays from the contacts. */
@@ -66,6 +66,8 @@ export async function readCalendars({ session, zip, base }: Run, progress: Progr
     else tokens[hash] = marker;
   };
 
+  const small = (): Promise<unknown> => session.getObject({ service: 'calendar', path: '/calendar/v3/users/me/calendarList', query: [['maxResults', '1']], tries: 1 });
+  let lastFailure: unknown;
   try {
     for (const [hash, { id, name }] of calendars) {
       if (zip.size > MAX_FILE_BYTES) {
@@ -76,21 +78,27 @@ export async function readCalendars({ session, zip, base }: Run, progress: Progr
         try {
           await readOne(hash, id, name, tokens[hash]);
         } catch (error) {
-          if (!isStatus(error, 410) || tokens[hash] === undefined) throw error;
-          delete tokens[hash]; // Google does not know the marker any more
+          if (!isStatus(error, 400, 410) || tokens[hash] === undefined) throw error;
+          // Google does not know the marker any more, or does not take it. Until the full read is complete the old one stays.
           counts.readAgain!++;
           await readOne(hash, id, name, undefined);
         }
         counts.calendars!++;
       } catch (error) {
-        // One calendar that cannot be read, for example because its owner took it back, does not stop the others.
-        if (!isStatus(error, 404) && !(isStatus(error, 403) && error.reasons.has('forbidden'))) throw error;
-        counts.calendarsRefused!++;
+        // One calendar that cannot be read does not stop the others. Its marker stays, so nothing is skipped later.
+        if (!await ofOneThing(error, small)) throw error;
+        // Its owner took it back, or it is another trouble.
+        if (isStatus(error, 404) || (isStatus(error, 403) && error.reasons.has('forbidden'))) counts.calendarsRefused!++;
+        else {
+          counts.calendarsFailed!++;
+          lastFailure = error;
+        }
       }
     }
+    if (lastFailure !== undefined && counts.calendars === 0) throw lastFailure; // not one works: that is no fault of a calendar
   } finally {
     file.end();
   }
 }
 
-export const calendarCounts = () => ({ written: 0, cancelled: 0, unreadable: 0, calendars: 0, calendarsRefused: 0, readAgain: 0 });
+export const calendarCounts = () => ({ written: 0, cancelled: 0, unreadable: 0, calendars: 0, calendarsRefused: 0, calendarsFailed: 0, readAgain: 0 });

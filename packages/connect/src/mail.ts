@@ -6,12 +6,11 @@
  */
 import { Buffer } from 'node:buffer';
 import { ConnectError } from './errors.ts';
-import { StatusError } from './network.ts';
 import { isStatus } from './session.ts';
 import { LineFile } from './zip-writer.ts';
 import { at, listOf, objectOf, parseObject, stableJson, textOf } from './values.ts';
 import type { Json } from './values.ts';
-import { MAX_FILE_BYTES, page, pagesOf } from './source.ts';
+import { MAX_FILE_BYTES, ofOneThing, page, pagesOf } from './source.ts';
 import type { Progress, Run } from './source.ts';
 
 const MAX_MAILS = 200;
@@ -20,21 +19,31 @@ const MAX_REQUESTS = 1_000;
 const MAX_PENDING = 200_000;
 /** A mail of Gmail has at most 50 MB, and base64 makes three bytes four. */
 const MAX_MAIL_ANSWER_BYTES = 72 * 1024 * 1024;
-const MAIL_TIME_MS = 5 * 60_000;
+/** A large mail on a slow line may take long, as long as it goes on. */
+const MAIL_TIME_MS = 30 * 60_000;
+const MAIL_IDLE_MS = 60_000;
 const DAY = 86_400;
 const MONTH = 30 * DAY;
 /** Before this, one window takes all the rest. */
 const OLDEST_WINDOW = Date.UTC(1995, 0, 1) / 1000;
-/** A mail that fails in this many runs is given up, so that it is not asked for for ever. */
+/** A mail that failed in this many runs, over at least this time, is given up: it is asked for once in that time only. */
 const MAX_FAILED_RUNS = 5;
+const GIVE_UP_AFTER = 7 * DAY;
+/** When more mails fail, those that were given up first are no longer asked for. They are still counted. */
+const MAX_FAILED_MAILS = 10_000;
 const FAILURES_IN_A_ROW = 3;
 const LEFT_OUT = ['SPAM', 'TRASH', 'DRAFT'];
 const QUERY = '-in:spam -in:trash -in:drafts';
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/u;
-const idOf = (value: unknown): string | undefined => (typeof value === 'string' && ID.test(value) ? value : undefined);
+export const isMailId = (value: unknown): value is string => typeof value === 'string' && ID.test(value);
+const idOf = (value: unknown): string | undefined => (isMailId(value) ? value : undefined);
 const numberText = (value: unknown): string | undefined => (typeof value === 'string' && /^\d{1,20}$/u.test(value) ? value : undefined);
 const seconds = (value: unknown): number | undefined => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined);
+
+/** A mail that could not be read: how many runs tried, when the first one and the last one did. */
+interface Failed { readonly runs: number; readonly first: number; readonly last: number }
+const isGivenUp = ({ runs, first, last }: Failed): boolean => runs >= MAX_FAILED_RUNS && last - first >= GIVE_UP_AFTER;
 
 interface Position {
   /** The newest entry of the mailbox history that was read. */
@@ -46,18 +55,24 @@ interface Position {
   before: number | null;
   done: boolean;
   pending: string[];
-  /** Mails that could not be read, with the number of runs that tried. */
-  later: Record<string, number>;
+  later: Map<string, Failed>;
+  /** How many failed mails had no more room in `later`. */
+  forgotten: number;
 }
 
 /** A saved position. One that is damaged counts as none: everything is read again, and the import skips what it has. */
 function positionOf(value: Json | undefined): Position | undefined {
   const [history, checked, newest] = [numberText(at(value, 'history')), seconds(at(value, 'checked')), seconds(at(value, 'newest'))];
-  const [before, done, pending, later] = [at(value, 'before'), at(value, 'done'), at(value, 'pending'), objectOf(at(value, 'later'))];
-  if (history === undefined || checked === undefined || newest === undefined || typeof done !== 'boolean' || later === undefined
-    || (before !== null && seconds(before) === undefined) || !Array.isArray(pending) || !pending.every(id => idOf(id) !== undefined)
-    || !Object.entries(later).every(([id, runs]) => idOf(id) !== undefined && seconds(runs) !== undefined)) return undefined;
-  return { history, checked, newest, before: before as number | null, done, pending: pending as string[], later: { ...later } as Record<string, number> };
+  const [before, done, pending, later, forgotten] = [at(value, 'before'), at(value, 'done'), at(value, 'pending'), objectOf(at(value, 'later')), seconds(at(value, 'forgotten'))];
+  const failed = new Map<string, Failed>(); // not an object: an id can be `__proto__`
+  for (const [id, entry] of Object.entries(later ?? {})) {
+    const [runs, first, last] = ['runs', 'first', 'last'].map(name => seconds(at(objectOf(entry), name)));
+    if (!isMailId(id) || runs === undefined || first === undefined || last === undefined) return undefined;
+    failed.set(id, { runs, first, last });
+  }
+  if (history === undefined || checked === undefined || newest === undefined || typeof done !== 'boolean' || later === undefined || forgotten === undefined
+    || (before !== null && seconds(before) === undefined) || !Array.isArray(pending) || !pending.every(isMailId)) return undefined;
+  return { history, checked, newest, before: before as number | null, done, pending, later: failed, forgotten };
 }
 
 interface Mail { readonly facts: Json; readonly raw: Buffer }
@@ -97,7 +112,7 @@ function* decoded(raw: Buffer): Generator<Buffer> {
   }
 }
 
-export async function readMail({ session, zip, base, now }: Run, progress: Progress): Promise<void> {
+export async function readMail({ session, zip, base, now, knownMail }: Run, progress: Progress): Promise<void> {
   const { counts } = progress;
   const call = (path: string, query: readonly (readonly [string, string])[] = []) => ({ service: 'mail' as const, path: `/gmail/v1/users/me/${path}`, query });
 
@@ -114,10 +129,17 @@ export async function readMail({ session, zip, base, now }: Run, progress: Progr
     return ids;
   };
 
+  const saved = positionOf(progress.position);
+  const countFailed = ({ later, forgotten }: Position): void => {
+    counts.givenUp = forgotten + [...later.values()].filter(isGivenUp).length;
+    counts.failing = forgotten + later.size;
+  };
+  if (saved !== undefined) countFailed(saved); // first, so that the answer has them when a request fails
+
   // The place in the history is read before any list. What arrives while this runs comes again with the next run.
   const current = numberText(at(await session.getObject(call('profile')), 'historyId'));
   if (current === undefined) throw new ConnectError('BAD_ANSWER');
-  const position: Position = positionOf(progress.position) ?? { history: current, checked: now, newest: 0, before: null, done: false, pending: [], later: {} };
+  const position: Position = saved ?? { history: current, checked: now, newest: 0, before: null, done: false, pending: [], later: new Map(), forgotten: 0 };
 
   /** The ids that are new since the last run: mails that arrived, and mails that came back from spam or trash. */
   const changes = async (): Promise<{ ids: string[]; history: string }> => {
@@ -144,23 +166,29 @@ export async function readMail({ session, zip, base, now }: Run, progress: Progr
 
   /** Everything that a later run needs. Called after each step, so that the position is right when the next one fails. */
   const save = (): void => {
-    progress.position = { v: 1, ...position, pending: [...position.pending], later: { ...position.later } };
+    progress.position = { v: 1, ...position, pending: [...position.pending], later: Object.fromEntries(position.later) };
+    countFailed(position);
     progress.more = position.pending.length > 0 || !position.done;
   };
   const queue = (ids: readonly string[], first: boolean): void => {
-    position.pending = [...new Set(first ? [...ids, ...position.pending] : [...position.pending, ...ids])];
+    const wanted = ids.filter(id => !knownMail.has(id));
+    counts.known! += ids.length - wanted.length;
+    position.pending = [...new Set(first ? [...wanted, ...position.pending] : [...position.pending, ...wanted])];
     if (position.pending.length > MAX_PENDING) throw new ConnectError('TOO_LARGE');
   };
 
-  if (progress.position !== undefined && position.history !== current) {
+  if (saved !== undefined && position.history !== current) {
     let found: { ids: string[]; history: string };
     try {
       found = await changes();
     } catch (error) {
       if (!isStatus(error, 404)) throw error;
-      // Google keeps the history for about a week. Instead: everything since the newest mail, and two days before it.
+      // Google keeps the history for about a week. First comes everything since the newest mail, and two days before it.
+      // A mail with an older date can have arrived too, or come back from spam, so all windows are then listed again.
       const since = Math.min(position.newest || position.checked, position.checked);
       found = { ids: await list(`after:${Math.max(0, since - 2 * DAY)}`), history: current };
+      position.before = null;
+      position.done = false;
       counts.readAgain!++;
     }
     queue(found.ids, true);
@@ -187,7 +215,7 @@ export async function readMail({ session, zip, base, now }: Run, progress: Progr
     requests++;
     let answer: Buffer;
     try {
-      answer = await session.get({ ...call(`messages/${id}`, [['format', 'raw']]), maxBytes: MAX_MAIL_ANSWER_BYTES, timeMs: MAIL_TIME_MS });
+      answer = await session.get({ ...call(`messages/${id}`, [['format', 'raw']]), maxBytes: MAX_MAIL_ANSWER_BYTES, timeMs: MAIL_TIME_MS, idleMs: MAIL_IDLE_MS });
     } catch (error) {
       if (isStatus(error, 404)) counts.gone!++; // deleted in the meantime
       else if (error instanceof ConnectError && error.code === 'TOO_LARGE') counts.tooLarge!++;
@@ -241,37 +269,59 @@ export async function readMail({ session, zip, base, now }: Run, progress: Progr
     save();
   };
 
+  /** A mail must not stop all the others when it always fails. Returns false when the trouble is not this mail's. */
+  const setAside = async (id: string, error: unknown): Promise<boolean> => {
+    if (!await ofOneThing(error, () => session.getObject({ ...call('profile'), tries: 1 }))) return false;
+    const before = position.later.get(id);
+    position.later.delete(id);
+    if (position.later.size >= MAX_FAILED_MAILS) {
+      const oldest = [...position.later].sort(([, a], [, b]) => a.first - b.first)[0]![0];
+      position.later.delete(oldest);
+      position.forgotten++;
+    }
+    position.later.set(id, { runs: (before?.runs ?? 0) + 1, first: before?.first ?? now, last: now });
+    return true;
+  };
+  const isRoom = (): boolean => requests < MAX_REQUESTS && counts.written! < MAX_MAILS && zip.size <= MAX_FILE_BYTES;
+
   try {
-    const again = Object.keys(position.later);
-    while (requests < MAX_REQUESTS && counts.written! < MAX_MAILS && zip.size <= MAX_FILE_BYTES) {
-      if (again.length === 0 && position.pending.length === 0) {
+    let isFull = false;
+    while (isRoom()) {
+      if (position.pending.length === 0) {
         if (position.done) break;
         await older();
         continue;
       }
-      const retry = position.pending.length === 0;
-      const id = retry ? again[0]! : position.pending[0]!;
+      const id = position.pending[0]!;
       if (!handled.has(id)) {
         try {
-          if (!await take(id)) break;
-          delete position.later[id];
+          if (!await take(id)) {
+            isFull = true;
+            break;
+          }
+          position.later.delete(id);
           inARow = 0;
         } catch (error) {
-          // A mail that always fails must not stop all the others. Three in a row are no longer the fault of one mail.
-          const ofThisMail = error instanceof StatusError || (error instanceof ConnectError && (error.code === 'UNAVAILABLE' || error.code === 'BAD_ANSWER'));
-          if (!ofThisMail || ++inARow === FAILURES_IN_A_ROW) throw error;
-          const runs = (position.later[id] ?? 0) + 1;
-          if (runs >= MAX_FAILED_RUNS) {
-            delete position.later[id];
-            counts.unreadable!++;
-          } else {
-            position.later[id] = runs;
-          }
+          // Three in a row are no longer the fault of one mail. The third one stays in the queue for the next run.
+          if (++inARow === FAILURES_IN_A_ROW || !await setAside(id, error)) throw error;
         }
         handled.add(id);
       }
-      if (retry) again.shift();
-      else position.pending.shift();
+      position.pending.shift();
+    }
+    // Last come the mails that failed in earlier runs, the one that waited longest first. They hold back nothing.
+    inARow = 0;
+    for (const [id, failed] of [...position.later].sort(([, a], [, b]) => a.last - b.last)) {
+      if (isFull || !isRoom() || inARow === FAILURES_IN_A_ROW) break;
+      if (handled.has(id) || (isGivenUp(failed) && now - failed.last < GIVE_UP_AFTER)) continue;
+      try {
+        if (!await take(id)) break;
+        position.later.delete(id);
+        inARow = 0;
+      } catch (error) {
+        inARow++;
+        if (!await setAside(id, error)) throw error;
+      }
     }
   } finally {
     save();
@@ -281,4 +331,4 @@ export async function readMail({ session, zip, base, now }: Run, progress: Progr
   }
 }
 
-export const mailCounts = () => ({ written: 0, leftOut: 0, gone: 0, tooLarge: 0, unreadable: 0, readAgain: 0 });
+export const mailCounts = () => ({ written: 0, leftOut: 0, gone: 0, tooLarge: 0, known: 0, unreadable: 0, failing: 0, givenUp: 0, readAgain: 0 });

@@ -102,3 +102,23 @@ test('a folder that cannot be written ends the run without a position', async t 
   const result = await command(['fetch'], { client: google.client, account: me.id, refreshToken: 'plumword-refresh-0', folder: join(me.folder, 'not-there') }, { google });
   assert.deepEqual([result.code, result.error.code, result.done], [2, 'FILE', undefined]);
 });
+
+test('an error that nobody expects ends the program with a code, and its text is not shown', async t => {
+  const { google } = await filled(t);
+  const later = `data:text/javascript,${encodeURIComponent("setTimeout(() => { throw new Error('plumword text') }, 200)")}`;
+  const result = await command(['sign-in'], { client: google.client }, { google, nodeArgs: ['--import', later] });
+  assert.deepEqual([result.code, result.error.code, result.stderr], [2, 'INTERNAL', 'connect: An unexpected error stopped the program. [INTERNAL]\n']);
+});
+
+test('the list of known mails is checked', async t => {
+  const { google, me } = await filled(t);
+  for (const list of ['m1', [7], ['../x'], { 0: 'm1' }]) {
+    me.kept.knownMail = list;
+    const result = await me.fetchOnce();
+    assert.deepEqual([result.code, result.error.code], [1, 'USAGE'], JSON.stringify(list));
+  }
+  assert.equal(google.log.length, 0);
+  me.kept.knownMail = ['m1', ...Array.from({ length: 1_000_000 }, (_, i) => `19a${i.toString(16).padStart(13, '0')}`)];
+  const { done } = await me.fetchOnce();
+  assert.deepEqual([done.sources.mail.counts.known, done.sources.mail.counts.written], [1, 0]);
+});

@@ -92,12 +92,14 @@ function listen(state: string, timeMs: number): Promise<Listener> {
 export interface SignInOptions {
   /** Gets the address that the person's browser must open. */
   readonly open: (address: string) => void;
+  /** Hands the result over. When that fails, nobody has the token, and it is cancelled. */
+  readonly deliver: (result: SignInResult) => void;
   /** TEST ONLY. */
   readonly timeMs?: number;
   readonly signInAddress?: string;
 }
 
-export async function signIn(network: NetworkWall, client: Client, options: SignInOptions): Promise<SignInResult> {
+export async function signIn(network: NetworkWall, client: Client, options: SignInOptions): Promise<void> {
   const state = randomBytes(32).toString('base64url');
   const verifier = randomBytes(32).toString('base64url');
   const listener = await listen(state, options.timeMs ?? TIME_LIMIT_MS);
@@ -119,11 +121,15 @@ export async function signIn(network: NetworkWall, client: Client, options: Sign
   } finally {
     listener.stop();
   }
-  const tokens = await askForTokens(network, client, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect }, 1);
-  if (tokens.refresh === undefined || tokens.account === undefined) throw new ConnectError('BAD_ANSWER');
-  if (tokens.sources.length === 0) {
-    await revoke(network, tokens.refresh).catch(() => {}); // nothing can be read with it, so nobody should keep it
-    throw new ConnectError('DENIED');
+  let live: string | undefined;
+  try {
+    const tokens = await askForTokens(network, client, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirect }, 1, token => { live = token; });
+    if (tokens.refresh === undefined || tokens.account === undefined) throw new ConnectError('BAD_ANSWER');
+    if (tokens.sources.length === 0) throw new ConnectError('DENIED');
+    options.deliver({ account: tokens.account, refreshToken: tokens.refresh, missing: SOURCES.filter(source => !tokens.sources.includes(source)) });
+  } catch (error) {
+    // From here on Google has given a permission. Nobody keeps its token, so it must not stay open.
+    if (live !== undefined) await revoke(network, live).catch(() => {});
+    throw error;
   }
-  return { account: tokens.account, refreshToken: tokens.refresh, missing: SOURCES.filter(source => !tokens.sources.includes(source)) };
 }

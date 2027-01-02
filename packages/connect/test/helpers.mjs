@@ -8,7 +8,7 @@ import { openZipFile } from '../../importers/dist/index.js';
 import { shortHash } from '../dist/values.js';
 import { FakeGoogle } from './fake-google.mjs';
 
-const UNDER_TEST = fileURLToPath(new URL('./connect-under-test.mjs', import.meta.url));
+export const UNDER_TEST = fileURLToPath(new URL('./connect-under-test.mjs', import.meta.url));
 export const SHIPPED = fileURLToPath(new URL('../bin/connect.mjs', import.meta.url));
 
 export async function fakeGoogle(t) {
@@ -62,7 +62,7 @@ export function account(t, google) {
   const kept = { refreshToken: 'plumword-refresh-0', positions: {} };
   const id = shortHash('account', google.user.sub);
   const fetchOnce = async (options = {}) => {
-    const result = await command(['fetch'], { client: google.client, account: id, refreshToken: kept.refreshToken, folder, positions: kept.positions }, { google, ...options });
+    const result = await command(['fetch'], { client: google.client, account: id, refreshToken: kept.refreshToken, folder, positions: kept.positions, ...(kept.knownMail ? { knownMail: kept.knownMail } : {}) }, { google, ...options });
     for (const answer of result.answers) if (answer.type === 'token') kept.refreshToken = answer.refreshToken;
     return result;
   };

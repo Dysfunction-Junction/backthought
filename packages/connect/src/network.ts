@@ -1,6 +1,7 @@
 /**
- * The only file of BackThought that connects to another computer, and `NetworkWall.exchange` is the only function in it that
- * does. `scripts/check-network-wall.mjs` holds this.
+ * The only file of BackThought that connects to another computer, and `#exchange` is the only function in it that does.
+ * `scripts/check-network-wall.mjs` looks for network tools in all other files. It is a guard against accidents and no
+ * proof: code that hides what it does gets past it.
  *
  * - Hosts, paths and methods come from the list below: GET only, and POST for the two addresses that need it.
  * - https with a checked certificate, no redirects, no proxy, a time limit, and a size limit for each answer.
@@ -36,6 +37,7 @@ export interface TestServer {
   readonly port: number;
   readonly wait?: (ms: number) => Promise<void>;
   readonly timeMs?: number;
+  readonly idleMs?: number;
 }
 
 export interface Call {
@@ -46,7 +48,10 @@ export interface Call {
   readonly bearer?: string;
   readonly form?: Readonly<Record<string, string>>;
   readonly maxBytes?: number;
+  /** For one try. With `idleMs` it is for all tries together. */
   readonly timeMs?: number;
+  /** Give up a try when no byte arrives for this long. For a large answer on a slow line. */
+  readonly idleMs?: number;
   readonly tries?: number;
 }
 
@@ -110,11 +115,14 @@ export class NetworkWall {
   /** The body of a good answer. Throws `StatusError` for an answer that the caller must understand, and `ConnectError` for the rest. */
   async request(call: Call): Promise<Buffer> {
     const tries = call.tries ?? MAX_TRIES;
+    const limit = this.#test?.timeMs ?? call.timeMs ?? DEFAULT_TIME_MS;
+    const end = performance.now() + limit;
+    const left = (): number => (call.idleMs === undefined ? limit : end - performance.now());
     for (let attempt = 1; ; attempt++) {
       let failure: ConnectError;
       let wait: number | undefined;
       try {
-        const answer = await this.#exchange(call);
+        const answer = await this.#exchange(call, left());
         if (answer.status === 200) return answer.body;
         const reasons = reasonsOf(answer.body);
         if (answer.status === 429 || (answer.status === 403 && BUSY_REASONS.some(reason => reasons.has(reason)))) {
@@ -135,7 +143,7 @@ export class NetworkWall {
         }
         failure = error;
       }
-      if (attempt >= tries || (wait ?? 0) > MAX_WAIT_SECONDS) throw failure;
+      if (attempt >= tries || (wait ?? 0) > MAX_WAIT_SECONDS || left() <= 0) throw failure;
       // Half a second to a second, then twice as long each time. Two programs never ask in step.
       await this.#wait(Math.max((wait ?? 0) * 1000, 500 * 2 ** (attempt - 1) * (1 + Math.random())));
     }
@@ -146,7 +154,7 @@ export class NetworkWall {
   }
 
   /** One request and its answer. Nothing else in BackThought connects to another computer. */
-  #exchange(call: Call): Promise<Answer> {
+  #exchange(call: Call, timeMs: number): Promise<Answer> {
     const { host, method, path } = SERVICES[call.service];
     if (!path.test(call.path) || /%2f|%5c|\/\.{1,2}(?:\/|$)/iu.test(call.path) || (method === 'POST') !== (call.form !== undefined)) throw new ConnectError('INTERNAL');
     const query = new URLSearchParams((call.query ?? []).map(([name, value]) => [name, value])).toString();
@@ -160,9 +168,19 @@ export class NetworkWall {
     const limit = call.maxBytes ?? DEFAULT_MAX_BYTES;
     return new Promise((resolve, reject) => {
       let request: ClientRequest;
-      const timer = setTimeout(() => fail(new ConnectError('OFFLINE')), this.#test?.timeMs ?? call.timeMs ?? DEFAULT_TIME_MS);
-      const fail = (error: ConnectError): void => {
+      const timer = setTimeout(() => fail(new ConnectError('OFFLINE')), Math.max(1, timeMs));
+      const idleMs = call.idleMs === undefined ? undefined : this.#test?.idleMs ?? call.idleMs;
+      let idle: TimerHandle | undefined;
+      const alive = (): void => {
+        clearTimeout(idle);
+        if (idleMs !== undefined) idle = setTimeout(() => fail(new ConnectError('OFFLINE')), idleMs);
+      };
+      const settled = (): void => {
         clearTimeout(timer);
+        clearTimeout(idle);
+      };
+      const fail = (error: ConnectError): void => {
+        settled();
         reject(error);
         request.destroy();
       };
@@ -176,13 +194,14 @@ export class NetworkWall {
         const chunks: Buffer[] = [];
         let size = 0;
         response.on('data', chunk => {
+          alive();
           size += chunk.length;
           if (size > most) tooLarge();
           else chunks.push(chunk);
         });
         response.on('error', () => fail(new ConnectError('OFFLINE'))); // also an answer that is cut off
         response.on('end', () => {
-          clearTimeout(timer);
+          settled();
           const retryAfter = response.headers['retry-after'];
           resolve({ status, body: Buffer.concat(chunks, size), ...(typeof retryAfter === 'string' ? { retryAfter } : {}) });
         });
@@ -193,11 +212,12 @@ export class NetworkWall {
           ? secureRequest({ ...options, host, port: 443, servername: host, path: target }, receive)
           : plainRequest({ ...options, host: '127.0.0.1', port: this.#test.port, path: `/${host}${target}` }, receive);
       } catch {
-        clearTimeout(timer);
+        settled();
         reject(new ConnectError('OFFLINE'));
         return;
       }
       request.on('error', () => fail(new ConnectError('OFFLINE')));
+      alive();
       request.end(body);
     });
   }

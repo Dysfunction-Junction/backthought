@@ -6,6 +6,8 @@ import { createServer } from 'node:http';
 const SCOPES = { calendar: 'https://www.googleapis.com/auth/calendar.readonly', contacts: 'https://www.googleapis.com/auth/contacts.readonly', mail: 'https://www.googleapis.com/auth/gmail.readonly' };
 /** Addresses are built here, so that no file of the repository holds one. */
 export const address = (name, domain = 'example.invalid') => `${name}${'@'}${domain}`;
+/** A later change has a later time. */
+const changedAt = seq => new Date(Date.UTC(2026, 0, 1) + seq * 1000).toISOString();
 const base64 = text => Buffer.from(text, 'utf8').toString('base64url');
 
 export class FakeGoogle {
@@ -50,12 +52,12 @@ export class FakeGoogle {
 
   event(calendar, id, more = {}) {
     const seq = ++this.#seq;
-    this.calendars.get(calendar).events.set(id, { seq, value: { kind: 'calendar#event', etag: `"${seq}"`, id, status: 'confirmed', summary: `Event ${id}`, start: { dateTime: '2026-05-04T10:00:00Z' }, end: { dateTime: '2026-05-04T11:00:00Z' }, updated: new Date(seq * 1000).toISOString(), ...more } });
+    this.calendars.get(calendar).events.set(id, { seq, value: { kind: 'calendar#event', etag: `"${seq}"`, id, status: 'confirmed', summary: `Event ${id}`, start: { dateTime: '2026-05-04T10:00:00Z' }, end: { dateTime: '2026-05-04T11:00:00Z' }, updated: changedAt(seq), ...more } });
   }
 
   person(id, more = {}) {
     const seq = ++this.#seq;
-    this.people.set(id, { seq, value: { resourceName: `people/${id}`, etag: `%${seq}`, metadata: { sources: [{ type: 'CONTACT', id, updateTime: '2026-02-03T04:05:06Z' }] }, names: [{ displayName: `Person ${id}` }], ...more } });
+    this.people.set(id, { seq, value: { resourceName: `people/${id}`, etag: `%${seq}`, metadata: { sources: [{ type: 'CONTACT', id, updateTime: changedAt(seq) }] }, names: [{ displayName: `Person ${id}` }], ...more } });
   }
 
   mail(id, { date = '2026-05-04T10:00:00Z', labelIds = ['INBOX'], raw, subject = `Mail ${id}`, text = 'made-up text' } = {}) {
@@ -80,6 +82,10 @@ export class FakeGoogle {
     this.#faults.push({ match, answer, times });
   }
 
+  clearFaults() {
+    this.#faults = [];
+  }
+
   requests(match) {
     return this.log.filter(one => match.test(one.path));
   }
@@ -98,6 +104,10 @@ export class FakeGoogle {
     return (await fetch(back)).status;
   }
 
+  /** Something that happens between two pages of the mailbox history. */
+  betweenPages = undefined;
+  #historyPages = [];
+
   // --- The server ---
 
   #receive(request, response) {
@@ -108,6 +118,7 @@ export class FakeGoogle {
       const query = url.searchParams;
       const call = { method: request.method, path: decodeURIComponent(url.pathname), query, headers: request.headers, form: new URLSearchParams(Buffer.concat(chunks).toString('utf8')) };
       this.log.push(call);
+      this.onRequest?.(call.path);
       const send = (status, body, headers = {}) => {
         response.writeHead(status, { 'Content-Type': 'application/json', ...headers });
         response.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
@@ -117,6 +128,19 @@ export class FakeGoogle {
         fault.times--;
         const { answer } = fault;
         if (answer === 'slow') return response.writeHead(200).write('{');
+        if (answer?.drip !== undefined) { // a byte each 50 ms, then the real end
+          const bytes = Buffer.from(JSON.stringify(answer.drip));
+          response.writeHead(200);
+          let at = 0;
+          const step = Math.ceil(bytes.length / 20);
+          const next = () => {
+            if (response.destroyed) return;
+            response.write(bytes.subarray(at, at += step));
+            if (at >= bytes.length) response.end();
+            else setTimeout(next, 50);
+          };
+          return next();
+        }
         if (answer === 'cut') {
           response.writeHead(200, { 'Content-Length': '1000' });
           response.write('{"items":[');
@@ -179,8 +203,13 @@ export class FakeGoogle {
     if (gmail === 'history') {
       const start = Number(query.get('startHistoryId'));
       if (start < this.oldestHistory) return send(404, { error: { code: 404, errors: [{ reason: 'notFound' }] } });
-      const found = this.history.filter(one => one.id > start && Object.keys(one).some(name => query.getAll('historyTypes').some(type => name === (type === 'messageAdded' ? 'messagesAdded' : 'labelsRemoved'))));
       const first = Number(query.get('pageToken') ?? 0);
+      if (first > 0) {
+        this.betweenPages?.();
+        this.betweenPages = undefined;
+      }
+      const found = first > 0 ? this.#historyPages : this.history.filter(one => one.id > start && Object.keys(one).some(name => query.getAll('historyTypes').some(type => name === (type === 'messageAdded' ? 'messagesAdded' : 'labelsRemoved'))));
+      this.#historyPages = found;
       return send(200, { ...(found.length > 0 ? { history: found.slice(first, first + this.pageSize).map(one => ({ ...one, id: String(one.id) })) } : {}), historyId: String(this.#seq), ...(first + this.pageSize < found.length ? { nextPageToken: String(first + this.pageSize) } : {}) });
     }
     if (gmail === 'messages') {

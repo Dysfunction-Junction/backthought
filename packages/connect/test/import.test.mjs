@@ -110,3 +110,56 @@ test('an address in the text of an event can be read and searched', async t => {
   const shown = JSON.stringify(await vault.json(['show', hit.itemId]));
   assert.ok(shown.includes(address('bo')), shown);
 });
+
+test('an older file that is imported after a newer one hides nothing, and a redaction covers it', async t => {
+  const { google, me } = await filled(t);
+  const first = await me.fetchOnce();
+  me.save(first);
+  google.event('work', 'e1', { summary: 'aldervane, newfennel' });
+  google.person('c1', { names: [{ displayName: 'Corrie Dale' }], nicknames: [{ value: 'hollinside' }] });
+  const second = await me.fetchOnce();
+  const vault = await home(t);
+  const old = join(me.folder, first.done.file);
+  assert.deepEqual([await vault.add(join(me.folder, second.done.file)), await vault.add(old)], [[2, 0], [5, 0]]);
+  const check = async when => {
+    for (const word of ['newfennel', 'aldervane', 'hollinside', 'Corrie']) assert.equal((await vault.hits(word)).length, 1, `${word} ${when}`);
+    assert.equal((await vault.hits('meeting')).length, 0, when);
+  };
+  await check('as it is');
+  await vault.json(['index', 'rebuild']);
+  await check('made again');
+
+  const [{ eventSeq }] = await vault.hits('newfennel');
+  const { redactions } = await vault.json(['redact', String(eventSeq), '--confirm', String(eventSeq)]);
+  assert.equal(redactions.length, 2, 'the version that was imported later is older, so it goes too');
+  assert.equal((await vault.hits('aldervane')).length, 0);
+  await vault.json(['index', 'rebuild']);
+  assert.equal((await vault.hits('aldervane')).length, 0);
+});
+
+test('two changes with the same time of Google: the one that was imported last is shown', async t => {
+  const { google, me } = await filled(t);
+  const vault = await home(t);
+  const at = { updated: '2026-07-08T09:10:11.000Z' };
+  for (const summary of ['quillmoor', 'rushmere', 'saltwick']) {
+    google.event('work', 'e9', { summary, ...at });
+    for (const file of await me.fetchAll()) await vault.add(join(me.folder, file));
+  }
+  const counts = [];
+  for (const word of ['quillmoor', 'rushmere', 'saltwick']) counts.push((await vault.hits(word)).length);
+  assert.deepEqual(counts, [0, 0, 1]);
+});
+
+test('a shared calendar in two accounts is there for each of them', async t => {
+  const { google, me } = await filled(t);
+  const vault = await home(t);
+  const [mine] = await me.fetchAll();
+  google.user = { sub: '200000000000000000042', email: address('bo.plumword') };
+  google.event('work', 'e1', { summary: undefined, visibility: 'private' }); // the other account sees only that there is something
+  const other = account(t, google);
+  const [theirs] = await other.fetchAll();
+  await vault.add(join(me.folder, mine));
+  await vault.add(join(other.folder, theirs));
+  assert.equal((await vault.hits('aldervane')).length, 1);
+  assert.equal((await vault.hits('brackenfell')).length, 2);
+});

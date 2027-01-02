@@ -39,6 +39,7 @@ declare module 'node:fs' {
   export function fstatSync(fd: number): Stats;
   export function ftruncateSync(fd: number, length: number): void;
   export function lstatSync(path: string): Stats;
+  export function readdirSync(path: string): string[];
   export function readSync(fd: number, buffer: Uint8Array, offset: number, length: number, position: null): number;
   export function renameSync(oldPath: string, newPath: string): void;
   export function unlinkSync(path: string): void;

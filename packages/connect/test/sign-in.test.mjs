@@ -1,8 +1,11 @@
 // A-82: the sign-in with the fake Google and a browser that is played by `approve`.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import { test } from 'node:test';
 import { shortHash } from '../dist/values.js';
-import { command, fakeGoogle } from './helpers.mjs';
+import { cleanEnv, command, fakeGoogle, UNDER_TEST } from './helpers.mjs';
 
 /** Start a sign-in; `browser` gets the address that the program gives. */
 async function signIn(google, browser, options = {}) {
@@ -86,4 +89,67 @@ test('an identity of another client, or an answer without a refresh token, is re
   }
   google.fault(/\/token$/u, { body: good });
   assert.equal((await signIn(google, open => google.approve(open))).code, 0);
+});
+
+test('each sign-in has a new state and a new verifier, and a code is sent once only', async t => {
+  const google = await fakeGoogle(t);
+  const seen = [];
+  for (let i = 0; i < 2; i++) {
+    await signIn(google, open => {
+      const query = new URL(open).searchParams;
+      seen.push(query.get('state'), query.get('code_challenge'));
+      return google.approve(open);
+    });
+  }
+  const verifiers = google.requests(/\/token$/u).map(call => call.form.get('code_verifier'));
+  assert.equal(new Set([...seen, ...verifiers]).size, 6);
+  const before = google.requests(/\/token$/u).length;
+  google.fault(/\/token$/u, { status: 500 }, 5);
+  assert.equal((await signIn(google, open => google.approve(open))).error.code, 'UNAVAILABLE');
+  assert.equal(google.requests(/\/token$/u).length - before, 1);
+});
+
+test('the listener is on 127.0.0.1 only', async t => {
+  const google = await fakeGoogle(t);
+  const reach = (host, port) => new Promise(resolve => {
+    const socket = connect({ host, port, timeout: 2_000 });
+    socket.on('connect', () => { socket.destroy(); resolve(true); });
+    socket.on('error', () => resolve(false));
+    socket.on('timeout', () => { socket.destroy(); resolve(false); });
+  });
+  const result = await signIn(google, async open => {
+    const { port } = new URL(new URL(open).searchParams.get('redirect_uri'));
+    const others = ['127.0.0.2', '::1', ...Object.values(networkInterfaces()).flat().filter(one => !one.internal && one.family === 'IPv4').map(one => one.address)];
+    const reached = [await reach('127.0.0.1', port)];
+    for (const host of others) reached.push(await reach(host, port));
+    await google.approve(open);
+    return reached;
+  });
+  assert.equal(result.pages[0], true);
+  assert.ok(result.pages.slice(1).every(one => one === false), 'another address of this computer answers');
+});
+
+test('a sign-in that fails after Google gave its token cancels the permission', async t => {
+  const google = await fakeGoogle(t);
+  const body = { access_token: 'plumword-a', refresh_token: 'plumword-r', token_type: 'Bearer', expires_in: 10 };
+  for (const [answer, token] of [[body, 'plumword-r'], [{ ...body, id_token: 'x' }, 'plumword-r'], [{ ...body, refresh_token: undefined }, 'plumword-a']]) {
+    google.fault(/\/token$/u, { body: answer });
+    const before = google.requests(/revoke/u).length;
+    assert.equal((await signIn(google, open => google.approve(open))).error.code, 'BAD_ANSWER');
+    assert.deepEqual(google.requests(/revoke/u).slice(before).map(call => call.form.get('token')), [token]);
+  }
+});
+
+test('when the program that started it is gone, the permission is cancelled too', async t => {
+  const google = await fakeGoogle(t);
+  const before = [...google.refreshTokens];
+  const child = spawn(process.execPath, [UNDER_TEST, 'sign-in'], { stdio: ['pipe', 'ignore', 'ignore', 'pipe'], windowsHide: true, env: { ...cleanEnv(), CONNECT_TEST_PORT: String(google.port) } });
+  const closed = new Promise(resolve => { child.on('close', resolve); });
+  child.stdin.end(JSON.stringify({ client: google.client }));
+  const { address } = JSON.parse(await new Promise(resolve => { child.stdio[3].once('data', data => resolve(String(data))); }));
+  child.stdio[3].destroy();
+  await google.approve(address);
+  assert.equal(await closed, 2);
+  assert.equal(google.requests(/revoke/u).length, 1);
+  assert.deepEqual([...google.refreshTokens], before);
 });

@@ -3,12 +3,15 @@
  * nothing but that file. It gives back a new position for each source, and the caller stores it after the import.
  */
 import { randomBytes } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { calendarCounts, readCalendars } from './calendar.ts';
 import { contactCounts, readContacts } from './contacts.ts';
-import type { ConnectError, ConnectErrorCode } from './errors.ts';
+import { ConnectError } from './errors.ts';
+import type { ConnectErrorCode } from './errors.ts';
 import { mailCounts, readMail } from './mail.ts';
 import { refused, SOURCES } from './session.ts';
 import type { Session, Source } from './session.ts';
+import { ofOneThing } from './source.ts';
 import type { Counts, Progress, Run } from './source.ts';
 import type { Json } from './values.ts';
 import { ZipWriter } from './zip-writer.ts';
@@ -44,13 +47,32 @@ export interface FetchInput {
   readonly account: string;
   readonly folder: string;
   readonly positions: Partial<Readonly<Record<Source, Json>>>;
+  /** Gmail ids that the vault has. They are not downloaded again. */
+  readonly knownMail?: ReadonlySet<string>;
+}
+
+/**
+ * The start of the name of the next file: `google-<UTC time>-<counter>`. Names sort in the order of the runs, also for two runs
+ * in one millisecond and after the clock was set back: then the time of the last file in the folder is used again.
+ */
+export function nextName(folder: string, now = new Date()): string {
+  const time = now.toISOString().replace(/[-:.]/gu, '');
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    throw new ConnectError('FILE');
+  }
+  const last = names.flatMap(name => /^google-(\d{8}T\d{9}Z)-(\d{6})-/u.exec(name)?.slice(1, 3).join('-') ?? []).sort().at(-1);
+  if (last === undefined || last.slice(0, 19) < time) return `google-${time}-000001`;
+  return `google-${last.slice(0, 19)}-${String(Number(last.slice(20)) + 1).padStart(6, '0')}`;
 }
 
 export async function fetchAccount(session: Session, input: FetchInput): Promise<FetchResult> {
   const allowed = await session.sources();
   // Letters at the end: a name that ends in a number would look like one part of a larger export.
-  const zip = new ZipWriter(input.folder, `google-${randomBytes(8).toString('hex')}-account`);
-  const run: Run = { session, zip, base: `backthought-account/v1/google/${input.account}`, now: Math.floor(Date.now() / 1000) };
+  const zip = new ZipWriter(input.folder, `${nextName(input.folder)}-${randomBytes(4).toString('hex')}-account`);
+  const run: Run = { session, zip, base: `backthought-account/v1/google/${input.account}`, now: Math.floor(Date.now() / 1000), knownMail: input.knownMail ?? new Set() };
   const results = {} as Record<Source, SourceResult>;
   let stopped: ConnectError | undefined;
   try {
@@ -64,7 +86,8 @@ export async function fetchAccount(session: Session, input: FetchInput): Promise
         } catch (error) {
           failure = refused(error);
           if (failure.code === 'FILE') throw failure; // the file cannot be trusted, so no position may move
-          if (STOPS_ALL.includes(failure.code)) stopped = failure;
+          // One source that is cut off each time is not the end of the connection. A small request shows which it is.
+          if (STOPS_ALL.includes(failure.code) && !(failure.code === 'OFFLINE' && await ofOneThing(failure, () => session.reach()))) stopped = failure;
         }
       }
       results[source] = {

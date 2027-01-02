@@ -1,5 +1,6 @@
 /** What the three sources of an account share. */
 import { ConnectError } from './errors.ts';
+import { StatusError } from './network.ts';
 import type { Session } from './session.ts';
 import { at, textOf } from './values.ts';
 import type { Json } from './values.ts';
@@ -18,6 +19,8 @@ export interface Run {
   readonly base: string;
   /** Seconds since 1970. */
   readonly now: number;
+  /** Gmail ids that are not downloaded again. */
+  readonly knownMail: ReadonlySet<string>;
 }
 
 export type Counts = Record<string, number>;
@@ -46,6 +49,20 @@ export async function* pagesOf(read: (pageToken: string | undefined) => Promise<
     if (token === undefined || seen.has(token) || seen.size === MAX_PAGES) throw new ConnectError('BAD_ANSWER');
     seen.add(token);
   }
+}
+
+/** After one of these, nothing else that is asked in this run can work. Google's limit counts for a whole interface. */
+const ENDS_A_SOURCE: readonly string[] = ['OFFLINE', 'SIGN_IN_AGAIN', 'CLIENT', 'FILE', 'LIMIT', 'INTERNAL'];
+
+/**
+ * Is a failure the fault of one thing (a mail, a calendar), so that the next one can be read? One that is cut off or
+ * too slow looks like a broken connection. So `small`, a request that always works, is asked once.
+ */
+export async function ofOneThing(error: unknown, small: () => Promise<unknown>): Promise<boolean> {
+  if (error instanceof StatusError) return true;
+  if (!(error instanceof ConnectError)) return false;
+  if (error.code === 'OFFLINE') return small().then(() => true, () => false);
+  return !ENDS_A_SOURCE.includes(error.code);
 }
 
 export const page = (token: string | undefined): readonly (readonly [string, string])[] => (token === undefined ? [] : [['pageToken', token]]);

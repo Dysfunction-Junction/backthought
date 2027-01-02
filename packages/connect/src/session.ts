@@ -45,8 +45,13 @@ function accountOf(answer: Json, client: Client): Tokens['account'] {
   return { id: shortHash('account', subject), email: (textOf(at(claims, 'email'), 320) ?? '').replace(/[\u0000-\u0020\u007f-\u009f\u2028-\u202e\u2066-\u2069]/gu, '') };
 }
 
-/** Ask the token address. `tries`: a code from a sign-in works once, so that request is not repeated. */
-export async function askForTokens(network: NetworkWall, client: Client, form: Readonly<Record<string, string>>, tries?: number): Promise<Tokens> {
+/**
+ * Ask the token address. `tries`: a code from a sign-in works once, so that request is not repeated. `arrived` gets a
+ * token that cancels the permission, before the rest of the answer is checked.
+ */
+export async function askForTokens(
+  network: NetworkWall, client: Client, form: Readonly<Record<string, string>>, tries?: number, arrived?: (token: string) => void,
+): Promise<Tokens> {
   let body: Buffer;
   try {
     body = await network.request({
@@ -59,6 +64,8 @@ export async function askForTokens(network: NetworkWall, client: Client, form: R
     throw new ConnectError('REFUSED');
   }
   const answer = parseObject(body);
+  const live = textOf(at(answer, 'refresh_token'), MAX_TOKEN_CHARS) ?? textOf(at(answer, 'access_token'), MAX_TOKEN_CHARS);
+  if (live !== undefined) arrived?.(live);
   const access = tokenOf(at(answer, 'access_token'));
   const seconds = at(answer, 'expires_in');
   const scope = at(answer, 'scope');
@@ -100,8 +107,13 @@ export class Session {
     return (await this.#current()).sources;
   }
 
-  async #renew(): Promise<Tokens> {
-    const tokens = await askForTokens(this.#network, this.#client, { grant_type: 'refresh_token', refresh_token: this.#refresh });
+  /** Ask once for a new access token, only to see whether Google can be reached. */
+  async reach(): Promise<void> {
+    await this.#renew(1);
+  }
+
+  async #renew(tries?: number): Promise<Tokens> {
+    const tokens = await askForTokens(this.#network, this.#client, { grant_type: 'refresh_token', refresh_token: this.#refresh }, tries);
     // The data of another account must not arrive under this one.
     if (tokens.account !== undefined && tokens.account.id !== this.#account) throw new ConnectError('SIGN_IN_AGAIN');
     if (tokens.refresh !== undefined && tokens.refresh !== this.#refresh) {
