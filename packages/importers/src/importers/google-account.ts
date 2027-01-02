@@ -12,9 +12,12 @@
  * (A-78). An item holds the provider's own data only: the name of a calendar and the labels of a mail become tags,
  * because a new name must not make a new version of everything.
  *
- * Google's ids of contacts and mails are only unique inside one account, so their paths start with the account. Without
- * it, an item of one account could hide an item of another one. An event has the calendar in its path, and a calendar
- * has one id for everybody.
+ * The path of every item starts with the account. Google's ids of contacts and mails are only unique inside one account.
+ * A shared calendar has one id for everybody, but two accounts can see different parts of its events, and the poorer
+ * view must not hide the richer one.
+ *
+ * `changed_at` in the stored event is when Google says that the event or contact was changed last. The newest version of
+ * an item is the one with the latest time, also when an older file is imported after a newer one (`versionOrder`).
  */
 import { createHash } from 'node:crypto';
 import { Buffer, isUtf8 } from 'node:buffer';
@@ -184,7 +187,9 @@ function changedAt(bytes: Buffer, metadata: JsonSpan | undefined): string | unde
 
 // --- The files with one JSON object in each line ---
 
-interface LineItem { readonly span: JsonSpan; readonly path: string; readonly sourceTs?: string; readonly tags: string[] }
+interface LineItem { readonly span: JsonSpan; readonly path: string; readonly sourceTs?: string; readonly tags: string[]; readonly meta?: { readonly changed_at: string } }
+
+const changed = (time: string | undefined): Pick<LineItem, 'meta'> => (time === undefined ? {} : { meta: { changed_at: time } });
 
 type Refuse = (code: ItemErrorCode, number: number, reason: string, observedBytes?: number) => void;
 
@@ -254,20 +259,21 @@ function lineImporter(id: string, file: string, mime: string, read: (line: Buffe
 /** An id of a form that we do not know keeps its item, under the hash of the id. */
 const idOf = (id: string): string => (SIMPLE_ID.test(id) ? id : `id-${createHash('sha256').update(id).digest('hex').slice(0, 32)}`);
 
-export const accountCalendarImporter: Importer = lineImporter(ACCOUNT_CALENDAR_SOURCE_ID, 'calendar.jsonl', ACCOUNT_EVENT_MIME, line => {
+export const accountCalendarImporter: Importer = lineImporter(ACCOUNT_CALENDAR_SOURCE_ID, 'calendar.jsonl', ACCOUNT_EVENT_MIME, (line, account) => {
   const { calendar, event, name } = fieldsAt(line, whole(line), ['calendar', 'event', 'name']);
   const hash = shortText(line, calendar, 32);
   if (event === undefined || line[event.start] !== 0x7b || !HASH.test(hash)) return undefined;
-  const { id, start } = fieldsAt(line, event, ['id', 'start']);
+  const { id, start, updated } = fieldsAt(line, event, ['id', 'start', 'updated']);
   const eventId = shortText(line, id, MAX_ID_CHARS);
   if (!eventId) return undefined;
   const { day, instant } = timeOf(line, start);
   const calendarName = cutLine(shortText(line, name), MAX_TITLE_CHARS).toLowerCase();
   return {
     span: event,
-    path: `${hash}/${idOf(eventId)}`,
+    path: `${account}/${hash}/${idOf(eventId)}`,
     ...(instant !== undefined ? { sourceTs: instant } : day !== undefined ? { sourceTs: dayTimestamp(day) } : {}),
     tags: uniqueSorted(['calendar', ...(calendarName ? [calendarName] : [])]),
+    ...changed(normalizeTimestamp(shortText(line, updated, 64))),
   };
 });
 
@@ -276,7 +282,7 @@ export const accountContactsImporter: Importer = lineImporter(ACCOUNT_CONTACTS_S
   const id = CONTACT_ID.exec(shortText(line, resourceName, 256))?.[1];
   if (id === undefined) return undefined;
   const sourceTs = changedAt(line, metadata);
-  return { span: whole(line), path: `${account}/${id}`, ...(sourceTs !== undefined ? { sourceTs } : {}), tags: ['contacts'] };
+  return { span: whole(line), path: `${account}/${id}`, ...(sourceTs !== undefined ? { sourceTs } : {}), tags: ['contacts'], ...changed(sourceTs) };
 });
 
 // --- Mail ---

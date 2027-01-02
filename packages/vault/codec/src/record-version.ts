@@ -44,3 +44,20 @@ export function versionRank(body: Readonly<Record<string, unknown>> | undefined,
   if (!sequence(from) || from >= seq) return seq; // not a copy
   return sequence(first) && first <= from ? first : from;
 }
+
+const EPOCH_2020 = 1_577_836_800;
+const MAX_32 = 0xffff_ffff;
+
+/**
+ * The order of the versions of one record: the highest is the newest. It is the place of the first import
+ * (`versionRank`). When the provider said when it changed the item (`body.changed_at`, A-82), that time counts first and
+ * the place only decides between equal times. So a file that is imported late does not hide newer data. The time has
+ * the upper 31 bits, in seconds since 2020, and the place the lower 32, so the number fits into an SQLite integer.
+ */
+export function versionOrder(body: Readonly<Record<string, unknown>> | undefined, seq: number): bigint {
+  const rank = versionRank(body, seq);
+  const time = text(body?.changed_at) ? Date.parse(body.changed_at) : Number.NaN;
+  if (Number.isNaN(time)) return BigInt(rank);
+  const seconds = Math.min(Math.max(Math.floor(time / 1000) - EPOCH_2020, 0), 0x7fff_ffff);
+  return (BigInt(seconds) << 32n) | BigInt(Math.min(rank, MAX_32));
+}

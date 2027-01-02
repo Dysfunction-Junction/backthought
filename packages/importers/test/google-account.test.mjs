@@ -44,16 +44,17 @@ async function read(t, files, options = {}) {
 }
 
 test('an event is one item with exactly its own bytes, and the calendar name is only a tag', async t => {
-  const one = event('ev1', { zeta: 1, alpha: { b: 2 } });
+  const one = event('ev1', { updated: '2026-03-01T02:03:04.567Z', zeta: 1, alpha: { b: 2 } });
   const line = (value, name) => json({ calendar: CALENDAR, event: value, name });
   const file = Buffer.concat([line(one, 'Garden Club'), Buffer.from('\n'), line(event('ev2_20260311T143000Z', { start: { date: '2026-03-11' }, end: { date: '2026-03-12' } }), ''), Buffer.from('\n')]);
   const { items, errors, unknown } = await read(t, { [`${BASE}/calendar.jsonl`]: file, 'backthought-account/v1/google/short/calendar.jsonl': '{}' });
   assert.deepEqual(errors, []);
   assert.deepEqual(unknown, ['backthought-account/v1/google/short/calendar.jsonl']);
   assert.deepEqual(items.map(({ source, path, mime, sourceTs, tags }) => [source, path, mime, sourceTs, tags]), [
-    ['google-account/calendar', `${CALENDAR}/ev1`, ACCOUNT_EVENT_MIME, '2026-03-10T14:30:00Z', ['calendar', 'garden club']],
-    ['google-account/calendar', `${CALENDAR}/ev2_20260311T143000Z`, ACCOUNT_EVENT_MIME, '2026-03-11T12:00:00Z', ['calendar']],
+    ['google-account/calendar', `${ACCOUNT}/${CALENDAR}/ev1`, ACCOUNT_EVENT_MIME, '2026-03-10T14:30:00Z', ['calendar', 'garden club']],
+    ['google-account/calendar', `${ACCOUNT}/${CALENDAR}/ev2_20260311T143000Z`, ACCOUNT_EVENT_MIME, '2026-03-11T12:00:00Z', ['calendar']],
   ]);
+  assert.deepEqual(items.map(item => item.meta), [{ changed_at: '2026-03-01T02:03:04Z' }, undefined]);
   assert.equal(items[0].bytes.toString('utf8'), JSON.stringify(one));
 });
 
@@ -81,6 +82,7 @@ test('a contact is named by its account and its id, and has the date of its last
   const { items, errors } = await read(t, { [`${BASE}/contacts.jsonl`]: `${JSON.stringify(person)}\n` });
   assert.deepEqual(errors, []);
   assert.deepEqual(items.map(({ path, mime, sourceTs, tags, bytes }) => [path, mime, sourceTs, tags, bytes.toString()]), [[`${ACCOUNT}/c42`, ACCOUNT_CONTACT_MIME, '2025-02-03T04:05:06Z', ['contacts'], JSON.stringify(person)]]);
+  assert.deepEqual(items[0].meta, { changed_at: '2025-02-03T04:05:06Z' });
 });
 
 test('a mail keeps its bytes, and its labels come from the list of the same account only', async t => {

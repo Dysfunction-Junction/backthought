@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { recordIdentity, versionRank } from 'vault';
+import { recordIdentity, versionOrder } from 'vault';
 import type { openVaultReplay, VaultReplayItem } from 'vault';
 import { IndexError, transaction } from './driver.ts';
 import type { SqlDriver } from './driver.ts';
@@ -124,7 +124,7 @@ function prepareStatements(db: SqlDriver) {
       'DELETE FROM event_origin WHERE event_seq IN (SELECT event_seq FROM items WHERE event_seq=? AND profile=? AND collection=?)',
     ),
     // A-78: the version of a record that is listed now.
-    listedVersion: db.prepare('SELECT event_seq, version_rank FROM items WHERE record=?'),
+    listedVersion: db.prepare('SELECT event_seq, version_rank > ? AS newer FROM items WHERE record=?'),
     isScopeHidden: db.prepare("SELECT 1 FROM hidden WHERE (scope, target) IN (('key', ?), ('profile', ?), ('collection', ?))"),
     deleteOrigin: db.prepare('DELETE FROM event_origin WHERE event_seq=?'),
     insertChunk: db.prepare('INSERT INTO chunks VALUES (?, ?, ?, ?)'),
@@ -234,11 +234,11 @@ function projectEvent(stmts: Statements, { event, seq, keyId }: Event): void {
   // does not bring an older one back, in an update and in a rebuild alike. A version in a withdrawn or erased collection
   // replaces nothing: the other versions can be in a collection that the person kept.
   const record = recordIdentity(event);
-  const rank = record === undefined ? null : versionRank(body, seq);
+  const rank = record === undefined ? null : versionOrder(body, seq);
   if (record !== undefined && !stmts.isScopeHidden.get(keyId, profile, collection)) {
-    const listed = stmts.listedVersion.get(record);
+    const listed = stmts.listedVersion.get(rank, record); // compared in SQL: the number can be larger than a safe integer
     if (listed) {
-      if (rank! < (listed.version_rank as number)) return;
+      if (listed.newer) return;
       stmts.deleteOrigin.run(listed.event_seq);
     }
   }

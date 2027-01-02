@@ -34,7 +34,7 @@
 import type { Buffer } from 'node:buffer';
 import { createHmac } from 'node:crypto';
 import {
-  collectionIdKey, openVaultReplay, recordIdentity, tombstoneKey, VaultFormatError, vaultNeedsRecovery, versionRank,
+  collectionIdKey, openVaultReplay, recordIdentity, tombstoneKey, VaultFormatError, vaultNeedsRecovery, versionOrder,
 } from 'vault';
 import type { Unlock, VaultWriterOptions } from 'vault';
 import { isDefaultCollectionName } from './default-collection.ts';
@@ -221,34 +221,34 @@ function foundEvent(event: Readonly<Record<string, unknown>>, keyId: string): Fo
 
 /**
  * A-78: the older versions of the records of `seqs`, lowest place first, without those in `known`. Their events join
- * `found`. Events only. The index ranks the versions in the same way (`versionRank`).
+ * `found`. Events only. The index ranks the versions in the same way (`versionOrder`).
  */
 function olderVersions(
   source: Replay, found: Map<number, FoundEvent | 'skipped'>, seqs: Iterable<number>, known: ReadonlySet<number>,
 ): { seq: number; olderVersionOf: number }[] {
   /** Identity -> the newest of `seqs`. */
-  const newest = new Map<string, { seq: number; rank: number }>();
+  const newest = new Map<string, { seq: number; rank: bigint }>();
   for (const seq of seqs) {
     const event = found.get(seq);
     if (event === undefined || event === 'skipped') continue;
     const identity = recordIdentity({ ...event });
-    const rank = versionRank(event.body, seq);
-    if (identity !== undefined && rank >= (newest.get(identity)?.rank ?? 0)) newest.set(identity, { seq, rank });
+    const rank = versionOrder(event.body, seq);
+    if (identity !== undefined && rank >= (newest.get(identity)?.rank ?? 0n)) newest.set(identity, { seq, rank });
   }
   if (newest.size === 0) return [];
-  const older: { seq: number; olderVersionOf: number; rank: number }[] = [];
+  const older: { seq: number; olderVersionOf: number; rank: bigint }[] = [];
   for (const entry of source.replay()) {
     if (entry.type === 'blob' || (entry.type === 'skipped' && entry.recordType === 'blob')) break;
     if (entry.type !== 'event' || known.has(entry.seq)) continue;
     const top = newest.get(recordIdentity(entry.event) ?? '');
     if (top === undefined) continue;
     const event = foundEvent(entry.event, entry.keyId);
-    const rank = versionRank(event.body, entry.seq);
+    const rank = versionOrder(event.body, entry.seq);
     if (rank >= top.rank) continue;
     found.set(entry.seq, event);
     older.push({ seq: entry.seq, olderVersionOf: top.seq, rank });
   }
-  return older.sort((a, b) => a.rank - b.rank || a.seq - b.seq);
+  return older.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : a.seq - b.seq));
 }
 
 function underOwnerSystem(event: FoundEvent): boolean {
